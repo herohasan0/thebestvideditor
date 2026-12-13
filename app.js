@@ -15,11 +15,12 @@ let texts = [];           // text track: [{ id, text, in, out, at, x, y, size, c
 let audio = [];           // every freely placed media clip: [{ id, asset, in, out, at }] at timeline second `at`. Sound files show on the audio track; videos and images are overlays, drawn over the main track
 let selected = null, time = 0, pps = 64, playing = false, cur = null, busy = false;
 let undo = [], redo = [];
+let focus = [], rec = null, mouse = [0.5, 0.5]; // focus zooms: [{ id, at, end, pts: [[t, x, y]] }] in timeline seconds and frame fractions; rec: the one being recorded
 let cropping = false; // crop mode: the selection box's corners cut the picture instead of resizing it
 let project = null, loaded = false, pickIndex = null; // pickIndex: where picked files go on the timeline, null = library only
 
 // Timeline switches, remembered per browser. magnet: the main track closes up by itself; snap: dragged things stick to edges, markers and the playhead; link: audio and text follow the main clip they start over.
-const opt = { magnet: true, snap: true, link: true, lib: true, th: 0, side: false, guide: '', split: false }; // lib: media panel open; th: timeline height in px, 0 = the default; side: the layout with the player down the right; split: razor mode
+const opt = { magnet: true, snap: true, link: true, lib: true, th: 0, side: false, guide: '', split: false, zl: 2 }; // zl: how far in a new focus zoom goes; lib: media panel open; th: timeline height in px, 0 = the default; side: the layout with the player down the right; split: razor mode
 try { Object.assign(opt, JSON.parse(localStorage.getItem('tbve-opt'))); } catch {} // storage can be blocked; the defaults still work
 
 const keep = () => { try { localStorage.setItem('tbve-opt', JSON.stringify(opt)); } catch {} };
@@ -30,6 +31,17 @@ const fade = (c, t) => Math.max(0, Math.min(1, c.fin ? t / c.fin : 1, c.fout ? (
 const gain = (c) => (c.mute || c.detached ? 0 : c.vol ?? 1); // per-clip volume, 0..1; a detached video clip's sound lives on the audio track
 // A main-track clip's place inside the frame: px, py are fractions of the frame around its centre, rot is degrees.
 const xf = (c) => `translate(${(c.px ?? 0) * 100}%, ${(c.py ?? 0) * 100}%) rotate(${c.rot ?? 0}deg) scale(${c.zoom ?? 1})`;
+// Focus zoom (Z while playing): the main track glides in towards the mouse, follows it smoothly, and glides out on the next Z.
+const EASE = 0.6; // seconds to glide in or out; how far in is each zoom's own z, picked in Settings when it was made
+function cam(t) { // the camera at timeline second t: scale s and the frame point cx, cy it centres on, or null
+  const f = (rec && t >= rec.at ? rec : null) ?? focus.find((k) => t >= k.at && t < k.end);
+  if (!f) return null;
+  const x = Math.max(0, Math.min(1, (t - f.at) / EASE, f === rec ? 1 : (f.end - t) / EASE)), e = x * x * (3 - 2 * x);
+  const [, px, py] = f.pts[Math.max(0, f.pts.findLastIndex((p) => p[0] <= t))];
+  const s = 1 + ((f.z ?? 2) - 1) * e, m = 1 / (2 * s), mid = (v) => Math.min(1 - m, Math.max(m, 0.5 + (v - 0.5) * e)); // never past the picture's edge
+  return { s, cx: mid(px), cy: mid(py) };
+}
+const camCss = (t) => { const k = cam(t); return k ? `scale(${k.s}) translate(${(0.5 - k.cx) * 100}%, ${(0.5 - k.cy) * 100}%) ` : ''; };
 const visual = (c) => !!c?.asset && !c.snd && assets.get(c.asset).kind !== 'audio'; // a clip with a picture: main track or overlay
 const picked = () => [...clips, ...audio, ...texts].find((c) => c.id === selected);
 const span = (c) => (c.gap ?? 0) + dur(c); // a main-track clip plus the empty space left in front of it
@@ -82,7 +94,7 @@ function save() { // debounced autosave, called from render()
   clearTimeout(save.t);
   save.t = setTimeout(() => {
     const cover = clips[0] ? assets.get(clips[0].asset) : [...assets.values()].find((a) => a.poster);
-    Object.assign(project, { clips, audio, texts, assets: [...assets.keys()], updated: Date.now(), thumb: cover?.poster ?? project.thumb });
+    Object.assign(project, { clips, audio, texts, focus, assets: [...assets.keys()], updated: Date.now(), thumb: cover?.poster ?? project.thumb });
     idb('projects', 'put', project).catch(() => toast("Couldn't save the project in this browser"));
   }, 300);
 }
@@ -111,6 +123,7 @@ async function openProject(id) {
   clips = project.clips.filter((c) => assets.has(c.asset));
   audio = (project.audio ?? []).filter((c) => assets.has(c.asset));
   texts = project.texts ?? [];
+  focus = project.focus ?? [];
   loaded = true;
   fit(); seek(0); render();
 }
@@ -140,13 +153,13 @@ async function showHome() {
 }
 
 // ---------- history ----------
-const snap = () => JSON.stringify({ clips, audio, texts });
+const snap = () => JSON.stringify({ clips, audio, texts, focus });
 function commit() { undo.push(snap()); redo = []; }
 function restore(from, to) {
   if (!from.length) return;
   pause();
   to.push(snap());
-  ({ clips, audio, texts } = JSON.parse(from.pop()));
+  ({ clips, audio, texts, focus } = JSON.parse(from.pop()));
   selected = null;
   seek(time); render();
 }
@@ -247,6 +260,24 @@ function addClip(id, index = clips.length, at = time, over = false) {
   seek(time); render();
 }
 
+// Highlights live on the text track too: same x, y, rot, fades and timing. size is the height as a fraction of the frame, ar its width over height.
+const SHAPES = {
+  arrow: { name: 'Arrow', size: 0.12, ar: 2.5, color: '#ff3b30' },
+  box: { name: 'Box', size: 0.25, ar: 2, color: '#ffd60a' },
+  mark: { name: 'Highlight', size: 0.1, ar: 4, color: '#ffd60a' },
+  spot: { name: 'Spotlight', size: 0.4, ar: 1.6, color: '#000000' },
+};
+const ARROW = 'M0 15h70V3l30 17-30 17V25H0z'; // in a 100 x 40 box, pointing right
+const LINE = 0.006, ROUND = 0.01, MARK = 0.4, DIM = 0.6; // box outline width and corner radius (fractions of frame height), highlight see-through, spotlight darkness
+function addShape(kind) {
+  pause(); commit();
+  const { name, ...look } = SHAPES[kind], c = { id: uid(), shape: kind, ...look, in: 0, out: 3, at: time, x: 0.5, y: 0.5 };
+  texts.push(c);
+  selected = c.id;
+  if (total() * pps > $('timeline').clientWidth - 48) fit();
+  render(); seek(time);
+}
+
 function addText() {
   pause(); commit();
   const c = { id: uid(), text: 'Your text', in: 0, out: 3, at: time, x: 0.5, y: 0.85, size: 0.08, color: '#ffffff' };
@@ -338,7 +369,7 @@ function sync() {
     if (a.kind === 'video' && a !== on) a.el.pause();
   }
   const f = on ? fade(hit.clip, time - hit.start) : 1;
-  if (on) Object.assign(on.el.style, { transform: xf(hit.clip), clipPath: clipOf(hit.clip), opacity: f });
+  if (on) Object.assign(on.el.style, { transform: camCss(time) + xf(hit.clip), clipPath: clipOf(hit.clip), opacity: f });
   if (on?.kind === 'video') { on.el.volume = gain(hit.clip) * f; follow(on.el, hit.clip.in + time - hit.start, playing); }
   for (const [id, el] of players) if (!audio.some((c) => c.id === id)) { el.pause?.(); el.remove(); players.delete(id); }
   for (const c of audio) {
@@ -376,6 +407,7 @@ function play() {
 function pause() {
   if (!playing) return;
   playing = false;
+  if (rec) zoomKey();
   for (const a of assets.values()) if (a.kind === 'video') a.el.pause();
   for (const el of players.values()) el.pause?.(); // an overlay image has no pause
   document.body.classList.remove('playing');
@@ -392,11 +424,28 @@ function tick() {
   }
   if (t >= total()) { pause(); seek(total()); return; }
   time = t;
+  if (rec) { const [, x, y] = rec.pts.at(-1), r = (v) => Math.round(v * 1e3) / 1e3; rec.pts.push([r(t), r(x + (mouse[0] - x) * 0.08), r(y + (mouse[1] - y) * 0.08)]); } // eased, so a shaky hand still pans smoothly
   sync(); paint();
   requestAnimationFrame(tick);
 }
 
 // ---------- edits ----------
+// Z starts a focus zoom at the playhead and Z again ends it; a new one replaces any it overlaps.
+// shortcut: zooms stay at their timeline seconds when clips are moved or cut; tie them to clips if that bites
+function zoomKey() {
+  if (!rec) {
+    if (!playing) return toast('Play the video, then press Z with the mouse on what to zoom into');
+    rec = { id: uid(), at: time, z: opt.zl, pts: [[time, ...mouse]] };
+    return;
+  }
+  commit();
+  const z = { ...rec, end: Math.min(total(), time + EASE) };
+  rec = null;
+  focus = focus.filter((k) => k.end <= z.at || k.at >= z.end).concat(z);
+  sync(); render();
+}
+addEventListener('pointermove', (e) => { const r = $('frame').getBoundingClientRect(); mouse = [Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), Math.max(0, Math.min(1, (e.clientY - r.top) / r.height))]; });
+
 function split() {
   const s = [...audio, ...texts].find((c) => c.id === selected);
   if (s && time - s.at >= MIN && s.at + dur(s) - time >= MIN) { // a selected audio or text clip under the playhead wins
@@ -456,7 +505,7 @@ function remove() {
     seek(time);
     return render();
   }
-  for (const list of [clips, audio, texts]) {
+  for (const list of [clips, audio, texts, focus]) {
     const i = list.findIndex((c) => c.id === selected);
     if (i < 0) continue;
     pause(); commit();
@@ -599,7 +648,7 @@ function render() {
   };
   $('atrack').replaceChildren(...sounds.map((c) => bar(c, 'aud', assets.get(c.asset).file.name)));
   $('otrack').replaceChildren(...overs.map((c) => bar(c, 'ov', assets.get(c.asset).file.name)));
-  $('ttrack').replaceChildren(...texts.map((c) => bar(c, 'tt', c.text || '(empty)')));
+  $('ttrack').replaceChildren(...texts.map((c) => bar(c, 'tt', c.shape ? SHAPES[c.shape].name : c.text || '(empty)')));
 
   const [fw, fh] = frameSize();
   $('frame').style.setProperty('--ar', fw / fh);
@@ -607,9 +656,15 @@ function render() {
   $('ratio').value = project.ratio ?? '';
   $('fill').ariaPressed = !!project.fill;
   $('texts').replaceChildren(...texts.map((c) => {
-    const el = Object.assign(document.createElement('div'), { className: 'txt' + (c.id === selected ? ' sel' : ''), textContent: c.text });
+    const el = Object.assign(document.createElement('div'), { className: 'txt' + (c.id === selected ? ' sel' : ''), textContent: c.text ?? '' });
     el.dataset.id = c.id;
     Object.assign(el.style, { left: c.x * 100 + '%', top: c.y * 100 + '%', fontSize: c.size * 100 + 'cqh', color: c.color, transform: `translate(-50%, -50%) rotate(${c.rot ?? 0}deg)` });
+    if (c.shape) { // drawn the same way as overlay() in exportVideo
+      el.className += ' shp ' + c.shape;
+      Object.assign(el.style, { width: c.size * c.ar * 100 + 'cqh', height: c.size * 100 + 'cqh' });
+      for (const [k, v] of [['--line', LINE * 100 + 'cqh'], ['--round', ROUND * 100 + 'cqh'], ['--mark', MARK], ['--dim', DIM]]) el.style.setProperty(k, v);
+      if (c.shape === 'arrow') el.innerHTML = `<svg viewBox="0 0 100 40" preserveAspectRatio="none"><path d="${ARROW}"/></svg>`;
+    }
     return el;
   }));
 
@@ -619,6 +674,12 @@ function render() {
     const m = document.createElement('span');
     m.style.left = t * pps + 'px';
     m.textContent = fmt(t).slice(0, step < 1 ? -1 : -3);
+    marks.push(m);
+  }
+  for (const z of focus) {
+    const m = Object.assign(document.createElement('div'), { className: 'zm' + (z.id === selected ? ' sel' : ''), title: 'Zoom. Click, then Delete to remove' });
+    m.dataset.id = z.id;
+    Object.assign(m.style, { left: z.at * pps + 'px', width: (z.end - z.at) * pps + 'px' });
     marks.push(m);
   }
   $('ruler').replaceChildren(...marks);
@@ -639,7 +700,7 @@ function render() {
   const p = picked();
   $('props').hidden = !p;
   if (p) {
-    $('pname').textContent = p.asset ? assets.get(p.asset).file.name : 'Text';
+    $('pname').textContent = p.asset ? assets.get(p.asset).file.name : p.shape ? SHAPES[p.shape].name : 'Text';
     for (const k of ['fin', 'fout']) { $(k).value = p[k] ?? 0; $(k + '-s').textContent = (p[k] ?? 0).toFixed(1) + 's'; }
   }
   const sound = !!p?.asset && !p.detached && assets.get(p.asset).kind !== 'image', isText = !!p && !p.asset;
@@ -652,8 +713,11 @@ function render() {
   if (!$('opac').hidden) $('opac').value = p.opacity ?? 1;
   if (isPic) $('scale').value = p.zoom ?? 1;
   $('text').hidden = $('tsize').hidden = $('tcolor').hidden = !isText;
+  $('tw').hidden = !isText || !p.shape || p.shape === 'arrow';
+  if (isText && p.shape) { $('text').hidden = true; $('tcolor').hidden = p.shape === 'spot'; $('tw').value = p.ar; }
+  $('tsize').max = p?.shape ? 1 : 0.3;
   if (isText) {
-    if ($('text').value !== p.text) $('text').value = p.text; // don't reset the caret while typing
+    if (!p.shape && $('text').value !== p.text) $('text').value = p.text; // don't reset the caret while typing
     $('tsize').value = p.size;
     $('tcolor').value = p.color;
   }
@@ -696,7 +760,7 @@ $('lane').onpointerdown = (e) => {
     return split();
   }
   let x0 = e.clientX;
-  const y0 = e.clientY, el = e.target.closest('.clip'), handle = e.target.closest('.h'), gap = e.target.closest('.gap');
+  const y0 = e.clientY, el = e.target.closest('.clip'), handle = e.target.closest('.h'), gap = e.target.closest('.gap'), zm = e.target.closest('.zm');
   const c = el && [...clips, ...audio, ...texts].find((k) => k.id === el.dataset.id);
   let orig = c && { ...c }, free = c && 'at' in c; // both change if the clip is dragged to the other kind of track
   const tAt = (ev) => stick((ev.clientX - $('lane').getBoundingClientRect().left) / pps, stops());
@@ -709,7 +773,7 @@ $('lane').onpointerdown = (e) => {
   let mode = handle ? 'trim' : c ? 'click' : 'scrub', saved = false;
   const save = () => { if (!saved) { commit(); saved = true; } };
 
-  selected = c ? c.id : gap ? 'gap:' + gap.dataset.id : null;
+  selected = c ? c.id : gap ? 'gap:' + gap.dataset.id : zm ? zm.dataset.id : null;
   if (mode === 'scrub') seek(tAt(e));
   render();
 
@@ -812,7 +876,8 @@ function copyable(part) {
   if (!c || assets.get(c.asset).kind !== 'video') return null;
   const plain = !['px', 'py', 'rot', 'crop', 'fin', 'fout', 'mute', 'detached'].some((k) => c[k]) && (c.zoom ?? 1) === 1 && (c.vol ?? 1) === 1;
   const clear = part ? ![...audio, ...texts].some((k) => cut(k, startOf(c), dur(c))) : !audio.length && !texts.length;
-  return plain && clear && frameSize().join() === size(assets.get(c.asset).el).join() ? c : null;
+  const still = !focus.some((z) => z.end > startOf(c) && z.at < startOf(c) + dur(c)); // a focus zoom over it needs a re-encode
+  return plain && clear && still && frameSize().join() === size(assets.get(c.asset).el).join() ? c : null;
 }
 
 async function exportVideo(part) {
@@ -889,6 +954,7 @@ async function exportVideo(part) {
   const overlay = (t) => { // texts showing at timeline second t, matching .txt in style.css
     for (const c of words) {
       if (t < c.at || t >= c.at + dur(c)) continue;
+      if (c.shape) { shape(c, t); continue; }
       const px = c.size * h;
       Object.assign(ctx, { font: `700 ${px}px system-ui, sans-serif`, textAlign: 'center', textBaseline: 'middle', fillStyle: c.color, shadowColor: '#000a', shadowBlur: px * 0.15, shadowOffsetY: px * 0.05 });
       ctx.save();
@@ -900,9 +966,24 @@ async function exportVideo(part) {
     }
     Object.assign(ctx, { fillStyle: '#000', shadowColor: 'transparent' }); // shadows would also apply to the next frame drawn
   };
-  const place = (c, t, draw, clear = true) => { // t: seconds into the clip, for its fades // clear, then draw the clip with its zoom and position around the frame centre
+  const shape = (c, t) => { // a highlight, matching .shp in style.css
+    const H = c.size * h, W = H * c.ar, r = ROUND * h;
+    ctx.save();
+    Object.assign(ctx, { globalAlpha: fade(c, t - c.at), fillStyle: c.color, strokeStyle: c.color, lineWidth: LINE * h, shadowColor: 'transparent' });
+    ctx.translate(c.x * w, c.y * h);
+    ctx.rotate((c.rot ?? 0) * Math.PI / 180);
+    ctx.beginPath();
+    if (c.shape === 'arrow') { ctx.scale(W / 100, H / 40); ctx.translate(-50, -20); ctx.fill(new Path2D(ARROW)); }
+    if (c.shape === 'box') { ctx.roundRect(-W / 2 + LINE * h / 2, -H / 2 + LINE * h / 2, W - LINE * h, H - LINE * h, r); ctx.stroke(); } // CSS borders sit inside the box
+    if (c.shape === 'mark') { ctx.globalAlpha *= MARK; ctx.roundRect(-W / 2, -H / 2, W, H, r); ctx.fill(); }
+    if (c.shape === 'spot') { ctx.fillStyle = `rgba(0,0,0,${DIM})`; ctx.rect(-3 * (w + h), -3 * (w + h), 6 * (w + h), 6 * (w + h)); ctx.roundRect(-W / 2, -H / 2, W, H, r); ctx.fill('evenodd'); }
+    ctx.restore();
+  };
+  const place = (c, t, draw, clear = true, look = null) => { // t: seconds into the clip, for its fades; look: timeline second, for a main clip's focus zoom // clear, then draw the clip with its zoom and position around the frame centre
     if (clear) ctx.fillRect(0, 0, w, h);
     ctx.save();
+    const k = look != null && cam(from + look);
+    if (k) { ctx.translate(w / 2, h / 2); ctx.scale(k.s, k.s); ctx.translate(-k.cx * w, -k.cy * h); }
     ctx.translate(w / 2 + (c.px ?? 0) * w, h / 2 + (c.py ?? 0) * h);
     ctx.rotate((c.rot ?? 0) * Math.PI / 180);
     ctx.scale(c.zoom ?? 1, c.zoom ?? 1);
@@ -920,7 +1001,7 @@ async function exportVideo(part) {
   // its zoom, but never past the source's own pixels.
   const fitted = (c) => {
     const [iw, ih] = size(assets.get(c.asset).el), k = Math[project.fill ? 'max' : 'min'](w / iw, h / ih);
-    return [iw * k, ih * k, Math.min(Math.max(1, c.zoom ?? 1), Math.max(1, 1 / k))];
+    return [iw * k, ih * k, Math.min(Math.max(1, (c.zoom ?? 1) * (!('at' in c) ? Math.max(1, ...focus.map((f) => f.z ?? 2)) : 1)), Math.max(1, 1 / k))]; // main clips decode sharper when a focus zoom may need it
   };
   const tops = async (t) => { // everything above the main track at timeline second t: overlays in order, then texts
     for (const c of overs) {
@@ -955,7 +1036,7 @@ async function exportVideo(part) {
       }
       if (a.kind === 'image') {
         const [iw, ih] = size(a.el), k = Math[project.fill ? 'max' : 'min'](w / iw, h / ih);
-        await still(start, dur(c), (t) => place(c, t, () => ctx.drawImage(a.el, -iw * k / 2, -ih * k / 2, iw * k, ih * k)));
+        await still(start, dur(c), (t) => place(c, t, () => ctx.drawImage(a.el, -iw * k / 2, -ih * k / 2, iw * k, ih * k), true, start + t));
       } else {
         const [dw, dh, z] = fitted(c);
         const sink = new CanvasSink(await open(c.asset).getPrimaryVideoTrack(), { width: Math.round(dw * z), height: Math.round(dh * z), fit: 'fill', poolSize: 2 });
@@ -963,7 +1044,7 @@ async function exportVideo(part) {
           if (stop) return;
           const ts = Math.max(0, f.timestamp - c.in), end = Math.min(dur(c), f.timestamp + f.duration - c.in);
           if (end <= ts) continue;
-          place(c, ts, () => ctx.drawImage(f.canvas, -dw / 2, -dh / 2, dw, dh));
+          place(c, ts, () => ctx.drawImage(f.canvas, -dw / 2, -dh / 2, dw, dh), true, start + ts);
           await tops(start + ts);
           await vsrc.add(start + ts, end - ts);
           progress((start + ts) / T);
@@ -1113,6 +1194,7 @@ $('frame').onpointerdown = (e) => {
 };
 $('del').onclick = remove;
 $('addtext').onclick = addText;
+$('addshape').onchange = (e) => { addShape(e.target.value); e.target.value = ''; };
 
 // Right-click a clip on the timeline for its menu.
 $('lane').oncontextmenu = (e) => {
@@ -1272,6 +1354,7 @@ $('reset').onclick = () => {
 tweak('text', (c, v) => { c.text = v; });
 tweak('tsize', (c, v) => { c.size = +v; });
 tweak('tcolor', (c, v) => { c.color = v; });
+tweak('tw', (c, v) => { c.ar = +v; });
 
 $('undo').onclick = () => restore(undo, redo);
 $('redo').onclick = () => restore(redo, undo);
@@ -1299,7 +1382,9 @@ const askExport = (c) => {
 $('export').onclick = () => askExport(null);
 $('m-export').onclick = () => { $('menu').hidden = true; askExport(picked()); };
 $('res').onchange = $('qual').onchange = sizeNote;
-$('go').onclick = () => exportVideo(part); // the form closes the dialog itself; the click also carries the permission the save picker needs
+$('go').onclick = () => exportVideo(part);
+$('set').onclick = () => { $('zl').value = opt.zl; $('setd').showModal(); };
+$('zl').onchange = (e) => { opt.zl = +e.target.value; keep(); }; // the form closes the dialog itself; the click also carries the permission the save picker needs
 $('zoom').oninput = (e) => { pps = 2 ** e.target.value; render(); };
 
 addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dragging'); });
@@ -1335,6 +1420,7 @@ addEventListener('keydown', (e) => {
   else if (mod && key === 'z') e.shiftKey ? restore(redo, undo) : restore(undo, redo);
   else if (mod) return;
   else if (key === 's') split();
+  else if (key === 'z') zoomKey();
   else if (key === 'm') e.shiftKey ? $('mute').click() : mark();
   else if (key === 'd') detach();
   else if (key === 'r' && (visual(picked()) || texts.includes(picked()))) { commit(); picked().rot = ((picked().rot ?? 0) + 90) % 360; sync(); render(); }
@@ -1369,5 +1455,9 @@ if (location.hash === '#selftest') {
   const k = cut({ in: 2, out: 10, at: 4, fin: 1, fout: 1 }, 6, 3); // covers 4..12 on the timeline, exported stretch is 6..9
   console.assert(k.in === 4 && k.out === 7 && k.at === 0 && k.fin === 0 && k.fout === 0, 'cut trims both ends');
   console.assert(cut({ in: 0, out: 1, at: 0 }, 6, 3) === null && cut({ in: 0, out: 2, at: 7, fin: 1 }, 6, 3).at === 1 && cut({ in: 0, out: 2, at: 7, fin: 1 }, 6, 3).fin === 1, 'cut drops outsiders, keeps insiders whole');
+  focus = [{ id: 'f', at: 10, end: 14, pts: [[10, 0.9, 0.9], [12, 0.1, 0.5]] }];
+  console.assert(cam(9) === null && cam(10).s === 1 && cam(12).s === 2 && cam(13.9).s < 1.1, 'glides in and out');
+  console.assert(cam(12).cx === 0.25 && cam(12).cy === 0.5 && cam(11).cx === 0.75, 'follows the mouse, never past the edge');
+  focus = [];
   console.log('selftest done');
 }

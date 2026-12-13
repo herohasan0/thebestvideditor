@@ -27,6 +27,7 @@
   <span class="grow"></span>
   <button id="side" class="tog" title="Layout: player down the right side, for vertical video" aria-label="Side player layout"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M14 4v16M3 13h11"/></svg></button>
   <label class="sr" for="res">Export resolution</label>
+  <button id="set" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M4.9 4.9 7 7m10 10 2.1 2.1M4.9 19.1 7 17m10-10 2.1-2.1"/></svg></button>
   <button id="export" class="primary">Export</button>
 </header>
 
@@ -88,6 +89,7 @@
   <div class="row"><label for="text">Text</label><input id="text" placeholder="Text" maxlength="200" hidden></div>
   <div class="row"><label for="tsize">Size</label><input id="tsize" type="range" min="0.03" max="0.3" step="0.005" hidden></div>
   <div class="row"><label for="tcolor">Colour</label><input id="tcolor" type="color" hidden></div>
+  <div class="row"><label for="tw">Width</label><input id="tw" type="range" min="0.3" max="8" step="0.05" hidden></div>
   <div class="row"><label for="vol">Volume</label>
     <button id="mute" title="Mute (⇧M)" aria-label="Mute" hidden>
       <svg class="i-on" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
@@ -143,6 +145,13 @@
   <button id="split" class="tog" title="Razor: while it is on, click any clip to cut it at that point. Click again to turn it off. (S cuts at the playhead)" aria-label="Razor"><svg viewBox="0 0 24 24"><path d="M5 6h3l1 1.5h6L16 6h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3l-1-1.5H9L8 18H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M9 12h6"/></svg></button>
   <button id="del" title="Delete selected clip (⌫)">Delete</button>
   <button id="addtext" title="Add text at the playhead">+ Text</button>
+  <select id="addshape" title="Add an arrow, box, highlight or spotlight at the playhead" aria-label="Add a highlight">
+    <option value="" hidden selected>+ Shape</option>
+    <option value="arrow">Arrow</option>
+    <option value="box">Box</option>
+    <option value="mark">Highlight</option>
+    <option value="spot">Spotlight</option>
+  </select>
   <span class="grow"></span>
   <button id="magnet" class="tog" title="Main track magnet: clips close up by themselves. Off: deleting, trimming and dragging leave empty space." aria-label="Main track magnet"><svg viewBox="0 0 24 24"><rect x="2" y="8" width="8" height="8" rx="1.5"/><rect x="14" y="8" width="8" height="8" rx="1.5"/><path d="M10 12h4"/></svg></button>
   <button id="snap" class="tog" title="Auto snapping: what you drag sticks to clip edges, markers and the playhead" aria-label="Auto snapping"><svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h5M21 12h-5M6 9l3 3-3 3M18 9l-3 3 3 3"/></svg></button>
@@ -176,6 +185,21 @@
     <button id="cancel">Cancel</button>
   </div>
 </div>
+<dialog id="setd" aria-labelledby="set-t">
+  <form method="dialog">
+    <b id="set-t">Settings</b>
+    <div class="row"><label for="zl">Focus zoom</label>
+    <select id="zl" title="How far the next zooms go in. Press Z while playing to zoom; zooms you already made keep their level.">
+      <option value="1.5">1.5×</option>
+      <option value="2">2×</option>
+      <option value="2.5">2.5×</option>
+      <option value="3">3×</option>
+      <option value="4">4×</option>
+    </select></div>
+    <small>Press Z while playing to zoom towards the mouse. Zooms you already made keep their level.</small>
+    <div class="row btns"><button class="primary" value="">Done</button></div>
+  </form>
+</dialog>
 <dialog id="exp" aria-labelledby="exp-t">
   <form method="dialog">
     <b id="exp-t">Export video</b>

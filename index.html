@@ -89,6 +89,7 @@
   <div class="row"><label for="text">Text</label><input id="text" placeholder="Text" maxlength="200" hidden></div>
   <div class="row"><label for="tsize">Size</label><input id="tsize" type="range" min="0.03" max="0.3" step="0.005" hidden></div>
   <div class="row"><label for="tcolor">Colour</label><input id="tcolor" type="color" hidden></div>
+  <div class="row"><label for="tk">Thickness</label><input id="tk" type="range" min="0.002" max="0.03" step="0.001" hidden></div>
   <div class="row"><label for="tw">Width</label><input id="tw" type="range" min="0.3" max="8" step="0.05" hidden></div>
   <div class="row"><label for="vol">Volume</label>
     <button id="mute" title="Mute (⇧M)" aria-label="Mute" hidden>
@@ -145,12 +146,13 @@
   <button id="split" class="tog" title="Razor: while it is on, click any clip to cut it at that point. Click again to turn it off. (S cuts at the playhead)" aria-label="Razor"><svg viewBox="0 0 24 24"><path d="M5 6h3l1 1.5h6L16 6h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3l-1-1.5H9L8 18H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M9 12h6"/></svg></button>
   <button id="del" title="Delete selected clip (⌫)">Delete</button>
   <button id="addtext" title="Add text at the playhead">+ Text</button>
-  <select id="addshape" title="Add an arrow, box, highlight or spotlight at the playhead" aria-label="Add a highlight">
+  <select id="addshape" title="Add an arrow, box, highlight or spotlight at the playhead, or draw with the pen" aria-label="Add a highlight">
     <option value="" hidden selected>+ Shape</option>
     <option value="arrow">Arrow</option>
     <option value="box">Box</option>
     <option value="mark">Highlight</option>
     <option value="spot">Spotlight</option>
+    <option value="pen">Pen (draw)</option>
   </select>
   <span class="grow"></span>
   <button id="magnet" class="tog" title="Main track magnet: clips close up by themselves. Off: deleting, trimming and dragging leave empty space." aria-label="Main track magnet"><svg viewBox="0 0 24 24"><rect x="2" y="8" width="8" height="8" rx="1.5"/><rect x="14" y="8" width="8" height="8" rx="1.5"/><path d="M10 12h4"/></svg></button>

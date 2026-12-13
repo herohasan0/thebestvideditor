@@ -266,11 +266,15 @@ const SHAPES = {
   box: { name: 'Box', size: 0.25, ar: 2, color: '#ffd60a' },
   mark: { name: 'Highlight', size: 0.1, ar: 4, color: '#ffd60a' },
   spot: { name: 'Spotlight', size: 0.4, ar: 1.6, color: '#000000' },
+  pen: { name: 'Pen', color: '#ff3b30', lw: 0.008 }, // drawn by hand: pts are [x, y] fractions of its own box, lw the line width as a fraction of frame height
 };
 const ARROW = 'M0 15h70V3l30 17-30 17V25H0z'; // in a 100 x 40 box, pointing right
 const LINE = 0.006, ROUND = 0.01, MARK = 0.4, DIM = 0.6; // box outline width and corner radius (fractions of frame height), highlight see-through, spotlight darkness
+let pen = false; // Pen picked: the next drag on the player draws a stroke
 function addShape(kind) {
-  pause(); commit();
+  pause();
+  if (kind === 'pen') { pen = true; document.body.classList.add('pen'); selected = null; render(); return toast('Drag on the video to draw. Esc to cancel.'); }
+  commit();
   const { name, ...look } = SHAPES[kind], c = { id: uid(), shape: kind, ...look, in: 0, out: 3, at: time, x: 0.5, y: 0.5 };
   texts.push(c);
   selected = c.id;
@@ -664,6 +668,7 @@ function render() {
       Object.assign(el.style, { width: c.size * c.ar * 100 + 'cqh', height: c.size * 100 + 'cqh' });
       for (const [k, v] of [['--line', LINE * 100 + 'cqh'], ['--round', ROUND * 100 + 'cqh'], ['--mark', MARK], ['--dim', DIM]]) el.style.setProperty(k, v);
       if (c.shape === 'arrow') el.innerHTML = `<svg viewBox="0 0 100 40" preserveAspectRatio="none"><path d="${ARROW}"/></svg>`;
+      if (c.shape === 'pen') el.innerHTML = `<svg viewBox="0 0 ${c.ar} 1" preserveAspectRatio="none"><polyline points="${c.pts.map(([x, y]) => [x * c.ar, y]).join(' ')}" style="stroke-width:${c.lw / c.size}"/></svg>`;
     }
     return el;
   }));
@@ -713,8 +718,9 @@ function render() {
   if (!$('opac').hidden) $('opac').value = p.opacity ?? 1;
   if (isPic) $('scale').value = p.zoom ?? 1;
   $('text').hidden = $('tsize').hidden = $('tcolor').hidden = !isText;
-  $('tw').hidden = !isText || !p.shape || p.shape === 'arrow';
-  if (isText && p.shape) { $('text').hidden = true; $('tcolor').hidden = p.shape === 'spot'; $('tw').value = p.ar; }
+  $('tw').hidden = !isText || !p.shape || p.shape === 'arrow' || p.shape === 'pen';
+  $('tk').hidden = p?.shape !== 'pen';
+  if (isText && p.shape) { $('text').hidden = true; $('tcolor').hidden = p.shape === 'spot'; $('tw').value = p.ar; $('tk').value = p.lw ?? 0; }
   $('tsize').max = p?.shape ? 1 : 0.3;
   if (isText) {
     if (!p.shape && $('text').value !== p.text) $('text').value = p.text; // don't reset the caret while typing
@@ -973,6 +979,7 @@ async function exportVideo(part) {
     ctx.translate(c.x * w, c.y * h);
     ctx.rotate((c.rot ?? 0) * Math.PI / 180);
     ctx.beginPath();
+    if (c.shape === 'pen') { Object.assign(ctx, { lineWidth: c.lw * h, lineCap: 'round', lineJoin: 'round' }); c.pts.forEach(([x, y], i) => ctx[i ? 'lineTo' : 'moveTo']((x - 0.5) * W, (y - 0.5) * H)); ctx.stroke(); }
     if (c.shape === 'arrow') { ctx.scale(W / 100, H / 40); ctx.translate(-50, -20); ctx.fill(new Path2D(ARROW)); }
     if (c.shape === 'box') { ctx.roundRect(-W / 2 + LINE * h / 2, -H / 2 + LINE * h / 2, W - LINE * h, H - LINE * h, r); ctx.stroke(); } // CSS borders sit inside the box
     if (c.shape === 'mark') { ctx.globalAlpha *= MARK; ctx.roundRect(-W / 2, -H / 2, W, H, r); ctx.fill(); }
@@ -1160,7 +1167,39 @@ $('drop').onclick = () => pick(clips.length);
 $('file').onchange = (e) => { addFiles([...e.target.files], pickIndex); e.target.value = ''; };
 $('play').onclick = () => (playing ? pause() : play());
 // Click a picture or a text in the player to select it; drag to move it, snapping to the frame's centre and edges.
+// One drag on the player while the Pen is picked becomes one pen clip, fitted to the stroke's box so it moves and resizes like the other shapes.
+function drawPen(e) {
+  e.preventDefault();
+  const f = $('frame').getBoundingClientRect(), at = (ev) => [Math.max(0, Math.min(1, (ev.clientX - f.left) / f.width)), Math.max(0, Math.min(1, (ev.clientY - f.top) / f.height))];
+  const pts = [at(e)], ink = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), line = document.createElementNS(ink.namespaceURI, 'polyline');
+  ink.id = 'ink'; ink.setAttribute('viewBox', '0 0 1 1'); ink.setAttribute('preserveAspectRatio', 'none');
+  Object.assign(line.style, { stroke: SHAPES.pen.color, strokeWidth: SHAPES.pen.lw * f.height + 'px' });
+  ink.append(line); $('view').append(ink);
+  const move = (ev) => {
+    const p = at(ev), q = pts.at(-1);
+    if (Math.hypot((p[0] - q[0]) * f.width, (p[1] - q[1]) * f.height) < 2) return; // every 2 screen pixels is smooth enough
+    pts.push(p); line.setAttribute('points', pts.join(' '));
+  };
+  const up = () => {
+    removeEventListener('pointermove', move); removeEventListener('pointerup', up);
+    ink.remove(); pen = false; document.body.classList.remove('pen');
+    const A = f.width / f.height, MIN = 0.02; // MIN: the smallest box side, in frame heights, so a dot or a straight line still has a box
+    const xs = pts.map((p) => p[0] * A), ys = pts.map((p) => p[1]);
+    const box = [[Math.min(...xs), Math.max(...xs)], [Math.min(...ys), Math.max(...ys)]].map(([lo, hi]) => { const m = (lo + hi) / 2, d = Math.max(MIN, hi - lo); return [m - d / 2, d]; });
+    const [[x0, bw], [y0, bh]] = box, r = (v) => Math.round(v * 1e3) / 1e3;
+    commit();
+    const { name, ...look } = SHAPES.pen;
+    const c = { id: uid(), shape: 'pen', ...look, pts: pts.map((p) => [r((p[0] * A - x0) / bw), r((p[1] - y0) / bh)]), size: bh, ar: bw / bh, in: 0, out: 3, at: time, x: (x0 + bw / 2) / A, y: y0 + bh / 2 };
+    texts.push(c);
+    selected = c.id;
+    if (total() * pps > $('timeline').clientWidth - 48) fit();
+    render(); seek(time);
+  };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+}
+
 $('frame').onpointerdown = (e) => {
+  if (pen) return drawPen(e);
   const c = e.target.matches('.txt') ? texts.find((k) => k.id === e.target.dataset.id) : e.target.matches('video, img') ? audio.find((k) => k.id === e.target.dataset.id) ?? locate(time)?.clip : null;
   if (!c) return;
   const box = $('frame').getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, [px, py] = offset(c);
@@ -1355,6 +1394,7 @@ tweak('text', (c, v) => { c.text = v; });
 tweak('tsize', (c, v) => { c.size = +v; });
 tweak('tcolor', (c, v) => { c.color = v; });
 tweak('tw', (c, v) => { c.ar = +v; });
+tweak('tk', (c, v) => { c.lw = +v; });
 
 $('undo').onclick = () => restore(undo, redo);
 $('redo').onclick = () => restore(redo, undo);
@@ -1414,7 +1454,7 @@ addEventListener('change', (e) => e.target.matches?.('select') && e.target.blur(
 addEventListener('keydown', (e) => {
   if (busy || !project || (e.target.matches?.('select, input') && !(e.key === ' ' && e.target.type === 'range'))) return; // Space still plays from a slider
   const mod = e.metaKey || e.ctrlKey, key = e.key.toLowerCase();
-  if (key === 'escape') $('menu').hidden = true;
+  if (key === 'escape') { $('menu').hidden = true; if (pen) { pen = false; document.body.classList.remove('pen'); } }
   if (e.target.closest?.('#menu, .gap, dialog')) return; // let Enter and Space press the focused menu item or gap button
   if (key === ' ') $('play').click();
   else if (mod && key === 'z') e.shiftKey ? restore(redo, undo) : restore(undo, redo);

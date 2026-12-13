@@ -136,6 +136,10 @@ body:has(#split[aria-pressed=true]) .clip, body:has(#split[aria-pressed=true]) .
 .shp svg { display: block; width: 100%; height: 100%; fill: currentColor; pointer-events: none; }
 .shp.box { border: var(--line) solid currentColor; border-radius: var(--round); }
 .shp.mark { background: color-mix(in srgb, currentColor calc(var(--mark) * 100%), transparent); border-radius: var(--round); }
+.shp.pen svg, #ink { overflow: visible; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; }
+#ink { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+#ink polyline { fill: none; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
 .shp.spot { border-radius: var(--round); box-shadow: 0 0 0 300cqw rgb(0 0 0 / var(--dim)); }
 #drop {
   display: none; grid-area: 1 / 1; width: min(560px, 100%); height: min(300px, 100%);

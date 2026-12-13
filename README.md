@@ -13,7 +13,7 @@ Built with Claude Code in about a day: I wrote short specs, let the AI build eac
 - Timeline with a main track, overlay tracks, audio tracks and text
 - Razor tool, trim, reorder, undo and redo, markers, snapping
 - Zoom, move, rotate and crop clips; opacity for overlays; fade in and out
-- Highlights: arrow, box, highlight marker and spotlight, placed and timed like text
+- Highlights: arrow, box, highlight marker, spotlight and freehand pen, placed and timed like text
 - Focus zoom for screen recordings: press Z while playing to glide in and follow the mouse, Z again to zoom out (level in Settings, 2x by default)
 - Aspect ratios (16:9, 9:16, 1:1 and more) with TikTok, Reels and Shorts guides
 - Detach audio, per-clip volume, waveforms

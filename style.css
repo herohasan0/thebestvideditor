@@ -157,13 +157,13 @@ body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
 #bar button { white-space: nowrap; }
 #bar { gap: 6px; padding: 10px 12px; }
 #bar .sep { display: none; }
-#timeline { height: var(--th, 242px); overflow: auto; padding: 0 16px 14px; background: var(--panel); }
+#timeline { height: var(--th, 264px); overflow: auto; padding: 0 16px 14px; background: var(--panel); }
 #lane { position: relative; min-width: 100%; min-height: 100%; touch-action: none; cursor: text; }
 #ruler { position: sticky; top: 0; z-index: 2; background: var(--panel); height: 26px; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 #ruler .zm { position: absolute; bottom: 1px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 55%, transparent); cursor: pointer; }
 #ruler .zm.sel { background: var(--accent); }
 #ruler span { position: absolute; top: 6px; padding-left: 5px; border-left: 1px solid var(--line); height: 14px; line-height: 14px; }
-#track { display: flex; height: 64px; gap: 0; }
+#track { display: flex; height: 86px; gap: 0; } /* 64px of thumbnails (TILE_H in app.js) over a 22px waveform */
 #atrack, #ttrack, #otrack { --rh: 36px; position: relative; height: calc(var(--n, 1) * var(--rh)); margin-top: 6px; border-radius: 8px; background: #0004; }
 #ttrack { --rh: 28px; margin: 0 0 6px; }
 #otrack { margin: 0 0 6px; }
@@ -181,6 +181,8 @@ body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
   background: #2a2a31; border-radius: 8px; box-shadow: inset 0 0 0 1px #0008;
 }
 .clip i { flex: 0 0 var(--tw); background: var(--strip) no-repeat; }
+.clip .wv { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; background: #123d33 no-repeat; border-top: 1px solid #0008; pointer-events: none; }
+.clip.quiet .wv { opacity: .35; }
 .clip span {
   position: absolute; left: 6px; top: 5px; max-width: calc(100% - 12px); padding: 1px 6px;
   font-size: 11px; background: #000a; border-radius: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
@@ -193,6 +195,8 @@ body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
 .gap:hover, .gap.sel { box-shadow: inset 0 0 0 2px var(--accent); }
 /* drawn as an overlay: an inset shadow would be hidden under a video clip's thumbnails */
 .clip.sel::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--accent); border-radius: 8px; pointer-events: none; }
+.qt { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(-45deg, #ff3b30b0 0 6px, #ff3b3060 6px 12px); box-shadow: inset 0 0 0 2px #ff3b30; z-index: 1; cursor: pointer; }
+.qt.sel { background: #ff3b30e0; box-shadow: inset 0 0 0 2px #fff; }
 .pin { position: absolute; top: 2px; width: 11px; height: 11px; margin-left: -5.5px; background: var(--accent); border: 1.5px solid #000; border-radius: 50% 50% 50% 0; rotate: -45deg; z-index: 1; pointer-events: none; }
 .clip .h { position: absolute; top: 0; bottom: 0; width: 10px; cursor: ew-resize; }
 .clip .h.l { left: 0; } .clip .h.r { right: 0; }
@@ -205,7 +209,7 @@ body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
 
 /* right-click menu on timeline clips */
 #menu { position: fixed; z-index: 10; display: grid; min-width: 190px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px #000a; }
-#menu[hidden] { display: none; }
+#menu[hidden], #menu button[hidden] { display: none; }
 #menu button { display: flex; justify-content: space-between; gap: 24px; border: 0; background: none; text-align: left; }
 #menu button:hover, #menu button:focus-visible { background: #26262c; outline: none; }
 #menu kbd { font: inherit; color: var(--dim); }
@@ -250,3 +254,4 @@ body.side #pbar { grid-area: 5 / 2; align-self: end; z-index: 1; margin-left: 1p
 #props button:has(svg) { padding: 0 9px; }
 body.side #props { grid-area: 2 / 1; justify-self: end; z-index: 1; }
 body.side:has(#props:not([hidden])) #library { padding-right: 262px; }
+#silence[aria-busy="true"] { color: var(--accent); cursor: progress; font-variant-numeric: tabular-nums; }

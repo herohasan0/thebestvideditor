@@ -126,6 +126,7 @@ async function openProject(id) {
   focus = project.focus ?? [];
   loaded = true;
   fit(); seek(0); render();
+  $('track').scrollIntoView({ block: 'nearest' }); // many text rows can push the main track and its waveform out of view
 }
 
 async function showHome() {
@@ -353,6 +354,94 @@ async function makeWave(id) {
   }
 }
 
+// ---------- silences ----------
+// Loudness in 20 ms windows; a stretch well below the recording's own speech level for long enough is a silence.
+// Stored on the asset in source seconds, so the red marks stay right through trims, splits and moves.
+const WIN = 0.02, QUIET_MIN = 0.75, PAD = 0.15; // window, shortest pause worth cutting, breath left on each side (seconds)
+let showQuiet = false;
+function quietRanges(db) { // db: loudness per window -> [[start, end]] seconds to cut
+  const sorted = db.filter(Number.isFinite).sort((x, y) => x - y), q = (p) => sorted[Math.floor(p * (sorted.length - 1))] ?? -100;
+  const floor = q(0.1), loud = q(0.95);
+  const thr = loud - floor > 15 ? floor + (loud - floor) * 0.3 : -45; // shortcut: fixed 30% between noise floor and speech; add a sensitivity setting if it cuts too much or too little
+  const out = [];
+  for (let i = 0, s = -1; i <= db.length; i++) {
+    const quiet = i < db.length && db[i] < thr;
+    if (quiet && s < 0) s = i;
+    if (!quiet && s >= 0) { if ((i - s) * WIN >= QUIET_MIN) out.push([+(s * WIN + PAD).toFixed(3), +(i * WIN - PAD).toFixed(3)]); s = -1; }
+  }
+  return out;
+}
+async function findQuiet(id, step) { // step(fraction done) reports progress
+  const a = assets.get(id), input = new Input({ source: new BlobSource(a.small ?? a.file), formats: ALL_FORMATS });
+  a.quiet = [];
+  try {
+    const track = await input.getPrimaryAudioTrack();
+    if (!track || !await track.canDecode()) return;
+    const N = Math.ceil(a.duration / WIN), sum = new Float64Array(N), cnt = new Uint32Array(N);
+    for await (const { buffer, timestamp } of new AudioBufferSink(track).buffers()) {
+      const d = buffer.getChannelData(0);
+      for (let i = 0; i < d.length; i += 4) {
+        const w = Math.floor((timestamp + i / buffer.sampleRate) / WIN);
+        if (w >= 0 && w < N) { sum[w] += d[i] * d[i]; cnt[w]++; }
+      }
+      step(Math.min(1, timestamp / a.duration));
+    }
+    a.quiet = quietRanges(Array.from(sum, (s, i) => 10 * Math.log10(s / (cnt[i] || 1) + 1e-10)));
+  } catch (err) {
+    console.warn('No silence scan for', a.file.name, err);
+  } finally {
+    input.dispose();
+  }
+}
+const quietIn = (c) => (showQuiet && assets.get(c.asset)?.quiet || []) // the silences inside a main clip, clipped to its trim
+  .map(([s, e]) => [Math.max(s, c.in), Math.min(e, c.out)]).filter(([s, e]) => e - s >= MIN);
+const talkers = () => clips.filter((c) => !c.detached && assets.get(c.asset).kind === 'video'); // shortcut: a detached sound would fall out of sync, so those clips are skipped
+// Cut silences out of main clips and close the gaps; with link on, audio and texts after a cut move left with the picture.
+function dropQuiet(list) { // list: [[clip, start, end]] in the clip's source seconds
+  pause(); commit();
+  const gone = list.map(([c, s, e]) => [startOf(c) + s - c.in, e - s]); // timeline start and length of each cut
+  const shift = (t) => gone.reduce((d, [at, n]) => d + (t > at ? Math.min(n, t - at) : 0), 0);
+  if (opt.link) for (const k of [...audio, ...texts]) k.at -= shift(k.at);
+  const now = time - shift(time);
+  for (const c of new Set(list.map(([c]) => c))) {
+    const parts = [];
+    let from = c.in;
+    for (const [, s, e] of list.filter(([k]) => k === c).sort((x, y) => x[1] - y[1])) { if (s - from >= MIN) parts.push([from, s]); from = e; }
+    if (c.out - from >= MIN) parts.push([from, c.out]);
+    clips.splice(clips.indexOf(c), 1, ...parts.map(([a, b], i) => ({ ...c, id: i ? uid() : c.id, in: a, out: b, gap: i ? 0 : c.gap, fin: i ? 0 : c.fin, fout: i === parts.length - 1 ? c.fout : 0 })));
+  }
+  selected = null;
+  seek(now); render();
+}
+async function silences() {
+  const btn = $('silence');
+  if (btn.ariaBusy === 'true') return; // already scanning
+  if (showQuiet) { showQuiet = false; return render(); } // second click hides the marks
+  const vids = talkers();
+  if (!vids.length) return toast('Silence removal works on videos on the main track');
+  pause();
+  const todo = [...new Set(vids.map((c) => c.asset))].filter((id) => !assets.get(id).quiet);
+  const secs = todo.reduce((d, id) => d + assets.get(id).duration, 0);
+  let done = 0;
+  btn.ariaBusy = 'true';
+  btn.textContent = 'Finding silences…';
+  for (const id of todo) {
+    await findQuiet(id, (f) => { btn.textContent = `Finding silences ${Math.round((done + f * assets.get(id).duration) / secs * 100)}%`; });
+    done += assets.get(id).duration;
+  }
+  btn.ariaBusy = 'false';
+  showQuiet = true;
+  const all = talkers().flatMap((c) => quietIn(c).map((q) => [c, ...q]));
+  render();
+  if (!all.length) { showQuiet = false; render(); return toast('No silences found'); }
+  const n = all.reduce((d, [, s, e]) => d + e - s, 0);
+  if (await ask(`Found ${all.length} silence${all.length > 1 ? 's' : ''}, ${n.toFixed(1)}s in all, marked in red on the timeline.`, 'Remove all', 'Review')) {
+    dropQuiet(all);
+    showQuiet = false; render(); // nothing left to mark
+    toast(`Removed ${all.length} silence${all.length > 1 ? 's' : ''}. The video is ${n.toFixed(1)}s shorter. Undo brings them back.`);
+  } else toast('Click a red mark, then press Delete to cut it');
+}
+
 // ---------- preview ----------
 // The playhead runs on a wall clock; media elements follow it. While a video clip is actually
 // playing it becomes the clock instead, so the picture and the readout can't drift apart.
@@ -499,6 +588,10 @@ function detach() {
 }
 
 function remove() {
+  if (selected?.startsWith('q:')) { // a red silence mark
+    const [, id, s] = selected.split(':'), c = clips.find((k) => k.id === id), q = c && quietIn(c).find(([a]) => a === +s);
+    return q && dropQuiet([[c, ...q]]);
+  }
   const behind = selected?.startsWith('gap:') && clips.find((c) => 'gap:' + c.id === selected);
   if (behind) { // a selected gap: close it, pulling everything after it left
     pause(); commit();
@@ -614,10 +707,22 @@ function render() {
         el.append(Object.assign(document.createElement('i'), { style: `background-position:${-idx * a.tileW}px 0` }));
       }
     }
+    if (a.kind === 'video' && !c.detached) { // the clip's sound, in a strip under the thumbnails; a detached one shows on the audio track instead
+      const wv = Object.assign(document.createElement('em'), { className: 'wv' });
+      if (a.wave) Object.assign(wv.style, { backgroundImage: `url(${a.wave})`, backgroundSize: `${a.duration * pps}px 100%`, backgroundPosition: `${-c.in * pps}px 0` });
+      else if (!a.waving && a.busy == null) makeWave(c.asset); // waits for the small copy, as on the audio track
+      el.append(wv);
+    }
     const name = document.createElement('span');
     name.textContent = a.file.name;
     el.append(name);
     pins(el, c);
+    for (const [s, e] of quietIn(c)) {
+      const q = Object.assign(document.createElement('u'), { className: 'qt' + (selected === `q:${c.id}:${s}` ? ' sel' : ''), title: 'Silence. Click, then Delete to cut it' });
+      q.dataset.q = `q:${c.id}:${s}`;
+      Object.assign(q.style, { left: (s - c.in) * pps + 'px', width: (e - s) * pps + 'px' });
+      el.append(q);
+    }
     for (const side of ['l', 'r']) el.append(Object.assign(document.createElement('b'), { className: 'h ' + side }));
     return c.gap ? [gap, el] : [el];
   }));
@@ -733,10 +838,11 @@ function render() {
     $('mute').ariaPressed = !!p.mute;
   }
 
+  if ($('silence').ariaBusy !== 'true') $('silence').textContent = showQuiet ? 'Hide silences' : 'Silences';
   $('undo').disabled = !undo.length;
   $('redo').disabled = !redo.length;
   $('del').disabled = !selected;
-  $('m-delete').firstChild.textContent = selected?.startsWith('gap:') ? 'Close gap ' : 'Delete ';
+  $('m-delete').firstChild.textContent = selected?.startsWith('gap:') ? 'Close gap ' : selected?.startsWith('q:') ? 'Remove silence ' : 'Delete ';
   $('split').disabled = $('export').disabled = $('play').disabled = !total();
   paint();
   save();
@@ -759,6 +865,13 @@ $('lane').onpointerdown = (e) => {
   const close = e.target.closest('.gap button');
   if (close) { selected = 'gap:' + close.parentElement.dataset.id; return remove(); }
   pause();
+  const qt = !opt.split && e.target.closest('.qt');
+  if (qt) { // select a silence and jump to it; Delete cuts it
+    selected = qt.dataset.q;
+    const c = clips.find((k) => k.id === selected.split(':')[1]);
+    seek(startOf(c) + +selected.split(':')[2] - c.in);
+    return render();
+  }
   const blade = opt.split && e.target.closest('.clip');
   if (blade) { // razor: cut the clicked clip right there (or at the edge, marker or playhead the click sticks to)
     selected = blade.dataset.id; // split() cuts a selected audio or text clip first, else the main clip under the playhead
@@ -1234,14 +1347,15 @@ $('frame').onpointerdown = (e) => {
 $('del').onclick = remove;
 $('addtext').onclick = addText;
 $('addshape').onchange = (e) => { addShape(e.target.value); e.target.value = ''; };
+$('silence').onclick = silences;
 
 // Right-click a clip on the timeline for its menu.
 $('lane').oncontextmenu = (e) => {
-  const el = e.target.closest('.clip, .gap');
+  const el = e.target.closest('.qt, .clip, .gap');
   if (!el) return;
   e.preventDefault();
   pause();
-  selected = (el.matches('.gap') ? 'gap:' : '') + el.dataset.id;
+  selected = el.dataset.q ?? (el.matches('.gap') ? 'gap:' : '') + el.dataset.id; // a silence mark: its menu only removes it
   render();
   const menu = $('menu');
   $('m-detach').hidden = !canDetach(picked());
@@ -1499,5 +1613,8 @@ if (location.hash === '#selftest') {
   console.assert(cam(9) === null && cam(10).s === 1 && cam(12).s === 2 && cam(13.9).s < 1.1, 'glides in and out');
   console.assert(cam(12).cx === 0.25 && cam(12).cy === 0.5 && cam(11).cx === 0.75, 'follows the mouse, never past the edge');
   focus = [];
+  const db = (...runs) => runs.flatMap(([n, v]) => Array(n).fill(v)); // windows of WIN seconds
+  console.assert(JSON.stringify(quietRanges(db([30, -10], [50, -60], [30, -10]))) === '[[0.75,1.45]]', 'a 1s pause is found, padded');
+  console.assert(quietRanges(db([30, -10], [20, -60], [30, -10])).length === 0 && quietRanges(db([100, -10])).length === 0, 'short pauses and nonstop sound are kept');
   console.log('selftest done');
 }

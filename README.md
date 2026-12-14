@@ -16,7 +16,8 @@ Built with Claude Code in about a day: I wrote short specs, let the AI build eac
 - Highlights: arrow, box, highlight marker, spotlight and freehand pen, placed and timed like text
 - Focus zoom for screen recordings: press Z while playing to glide in and follow the mouse, Z again to zoom out (level in Settings, 2x by default)
 - Aspect ratios (16:9, 9:16, 1:1 and more) with TikTok, Reels and Shorts guides
-- Detach audio, per-clip volume, waveforms
+- Silence removal: finds pauses and marks them in red on the timeline, to remove all at once or one by one
+- Detach audio, per-clip volume, waveforms (under video clips too)
 - Export to MP4 up to 4K, the whole project or one clip at a time
 - Lossless export: a clip with cuts only is copied without re-encoding
 - Large files open in place from disk, with a small preview copy for smooth scrubbing

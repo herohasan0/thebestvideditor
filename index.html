@@ -96,6 +96,9 @@
       <svg class="i-off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 5 6m0-6-5 6"/></svg>
     </button>
     <input id="vol" type="range" min="0" max="1" step="0.01" value="1" hidden></div>
+  <div class="row"><label for="speed">Speed</label><select id="speed" title="Play this clip faster or slower. Split first to change only part of it." hidden>
+    <option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1">1×</option><option value="1.25">1.25×</option>
+    <option value="1.5">1.5×</option><option value="2">2×</option><option value="3">3×</option><option value="4">4×</option><option value="8">8×</option></select></div>
   <div class="row"><label for="scale">Zoom</label><input id="scale" type="range" min="0.2" max="4" step="0.01" title="Zoom the clip inside the frame. Drag the picture to move it." hidden></div>
   <div class="row"><label for="opac">Opacity</label><input id="opac" type="range" min="0" max="1" step="0.01" value="1" hidden></div>
   <div class="row"><label for="fin">Fade in</label><input id="fin" type="range" min="0" max="3" step="0.1" value="0" title="Seconds to fade in at the start of the clip"><output id="fin-s"></output></div>

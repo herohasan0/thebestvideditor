@@ -25,7 +25,9 @@ try { Object.assign(opt, JSON.parse(localStorage.getItem('tbve-opt'))); } catch 
 
 const keep = () => { try { localStorage.setItem('tbve-opt', JSON.stringify(opt)); } catch {} };
 const uid = () => crypto.randomUUID();
-const dur = (c) => c.out - c.in;
+const rate = (c) => c.speed ?? 1; // playback speed of a main-track clip; in..out stay source seconds
+const dur = (c) => (c.out - c.in) / rate(c); // seconds on the timeline
+const src = (c, t) => c.in + t * rate(c); // t seconds into the clip on the timeline -> the source second shown
 // How visible and loud a clip is `t` seconds into it: 0..1 along its fade in (fin) and fade out (fout), both in seconds.
 const fade = (c, t) => Math.max(0, Math.min(1, c.fin ? t / c.fin : 1, c.fout ? (dur(c) - t) / c.fout : 1));
 const gain = (c) => (c.mute || c.detached || c.hold != null ? 0 : c.vol ?? 1); // per-clip volume, 0..1; a detached video clip's sound lives on the audio track; a freeze frame is silent
@@ -409,7 +411,7 @@ function dropQuiet(list) { // list: [[clip, start, end]] in the clip's source se
   pause(); commit();
   const merged = [...new Set(list.map(([c]) => c))].flatMap((c) => list.filter(([k]) => k === c).sort((x, y) => x[1] - y[1])
     .reduce((m, [, s, e]) => { const l = m.at(-1); if (l && s <= l[2]) l[2] = Math.max(l[2], e); else m.push([c, s, e]); return m; }, []));
-  const gone = merged.map(([c, s, e]) => [startOf(c) + s - c.in, e - s]); // timeline start and length of each cut
+  const gone = merged.map(([c, s, e]) => [startOf(c) + (s - c.in) / rate(c), (e - s) / rate(c)]); // timeline start and length of each cut
   const shift = (t) => gone.reduce((d, [at, n]) => d + (t > at ? Math.min(n, t - at) : 0), 0);
   if (opt.link) for (const k of [...audio, ...texts]) k.at -= shift(k.at);
   const now = time - shift(time);
@@ -479,7 +481,7 @@ function sync() {
   }
   const f = on ? fade(hit.clip, time - hit.start) : 1;
   if (on) Object.assign(on.el.style, { transform: camCss(time) + xf(hit.clip), clipPath: clipOf(hit.clip), opacity: f });
-  if (on?.kind === 'video') { const h = hit.clip.hold; on.el.volume = gain(hit.clip) * f; if (h != null) on.el.pause(); follow(on.el, h ?? hit.clip.in + time - hit.start, playing && h == null); } // a freeze frame holds one paused frame
+  if (on?.kind === 'video') { const h = hit.clip.hold; on.el.volume = gain(hit.clip) * f; if (h != null) on.el.pause(); on.el.playbackRate = rate(hit.clip); follow(on.el, h ?? src(hit.clip, time - hit.start), playing && h == null); } // a freeze frame holds one paused frame
   for (const [id, el] of players) if (!audio.some((c) => c.id === id)) { el.pause?.(); el.remove(); players.delete(id); }
   for (const c of audio) {
     const a = assets.get(c.asset), pic = visual(c), inside = time >= c.at && time < c.at + dur(c);
@@ -528,7 +530,7 @@ function tick() {
   let t = clock + (performance.now() - t0) / 1000;
   const hit = locate(time), a = hit && assets.get(hit.clip.asset);
   if (a?.kind === 'video' && !a.el.paused && !a.el.ended && !a.el.seeking) {
-    const vt = hit.start + a.el.currentTime - hit.clip.in;
+    const vt = hit.start + (a.el.currentTime - hit.clip.in) / rate(hit.clip);
     if (Math.abs(vt - t) < 0.3) { t = clock = vt; t0 = performance.now(); }
   }
   if (t >= total()) { pause(); seek(total()); return; }
@@ -581,7 +583,7 @@ function split() {
   }
   const hit = locate(time);
   if (!hit) return;
-  const at = hit.clip.in + time - hit.start;
+  const at = src(hit.clip, time - hit.start);
   if (at - hit.clip.in < MIN || hit.clip.out - at < MIN) return;
   pause(); commit();
   const right = { ...hit.clip, id: uid(), in: at, gap: 0, fin: 0 };
@@ -598,8 +600,8 @@ function freeze() {
   const hit = locate(time), c = hit?.clip;
   if (!c || c.hold != null || assets.get(c.asset).kind !== 'video') return toast('Put the playhead on a video on the main track to freeze that frame');
   pause(); commit();
-  const at = c.in + time - hit.start, hold = Math.min(at, assets.get(c.asset).duration - 1 / 30);
-  const still = { ...c, id: uid(), in: 0, out: FREEZE, hold, gap: 0, fin: 0, fout: 0, marks: [] };
+  const at = src(c, time - hit.start), hold = Math.min(at, assets.get(c.asset).duration - 1 / 30);
+  const still = { ...c, id: uid(), in: 0, out: FREEZE, hold, gap: 0, fin: 0, fout: 0, marks: [], speed: undefined };
   const parts = [...(at - c.in >= MIN ? [{ ...c, out: at, fout: 0 }] : []), still, ...(c.out - at >= MIN ? [{ ...c, id: uid(), in: at, gap: 0, fin: 0 }] : [])];
   if (parts[0] === still) still.gap = c.gap; // frozen at the clip's very start: the freeze takes over its gap
   clips.splice(hit.i, 1, ...parts);
@@ -619,7 +621,7 @@ function freeze() {
 function mark() {
   const s = audio.find((c) => c.id === selected && time >= c.at && time <= c.at + dur(c)); // a selected audio clip under the playhead wins, as in split()
   const hit = locate(time), c = s ?? hit?.clip;
-  const at = c && c.in + time - (s ? s.at : hit.start);
+  const at = c && src(c, time - (s ? s.at : hit.start));
   if (!c || at >= c.out) return; // the very end of a clip has no frame to pin
   const near = (c.marks ?? []).filter((m) => Math.abs(m - at) < 0.05); // M on a marker takes it off
   commit();
@@ -627,7 +629,7 @@ function mark() {
   render();
 }
 const pins = (el, c) => el.append(...(c.marks ?? []).filter((m) => m >= c.in && m < c.out)
-  .map((m) => Object.assign(document.createElement('u'), { className: 'pin', title: 'Marker (M at the playhead removes it)', style: `left:${(m - c.in) * pps}px` })));
+  .map((m) => Object.assign(document.createElement('u'), { className: 'pin', title: 'Marker (M at the playhead removes it)', style: `left:${(m - c.in) / rate(c) * pps}px` })));
 
 // Move a video clip's sound onto the audio track as its own clip, in the same place, so it can be edited or deleted alone.
 const canDetach = (c) => clips.includes(c) && !c.detached && c.hold == null && assets.get(c.asset).kind === 'video';
@@ -765,25 +767,25 @@ function render() {
       el.style.setProperty('--strip', `url(${a.strip})`);
       el.style.setProperty('--tw', a.tileW + 'px');
       for (let i = 0; i < Math.min(400, Math.ceil(w / a.tileW)); i++) {
-        const at = c.hold ?? c.in + (i + 0.5) * a.tileW / pps;
+        const at = c.hold ?? src(c, (i + 0.5) * a.tileW / pps);
         const idx = Math.min(a.tiles - 1, Math.floor(at / a.duration * a.tiles));
         el.append(Object.assign(document.createElement('i'), { style: `background-position:${-idx * a.tileW}px 0` }));
       }
     }
     if (a.kind === 'video' && !c.detached && c.hold == null) { // the clip's sound, in a strip under the thumbnails; a detached one shows on the audio track instead
       const wv = Object.assign(document.createElement('em'), { className: 'wv' });
-      if (a.wave) Object.assign(wv.style, { backgroundImage: `url(${a.wave})`, backgroundSize: `${a.duration * pps}px 100%`, backgroundPosition: `${-c.in * pps}px 0` });
+      if (a.wave) Object.assign(wv.style, { backgroundImage: `url(${a.wave})`, backgroundSize: `${a.duration / rate(c) * pps}px 100%`, backgroundPosition: `${-c.in / rate(c) * pps}px 0` });
       else if (!a.waving && a.busy == null) makeWave(c.asset); // waits for the small copy, as on the audio track
       el.append(wv);
     }
     const name = document.createElement('span');
-    name.textContent = c.hold != null ? 'Freeze frame' : a.file.name;
+    name.textContent = c.hold != null ? 'Freeze frame' : (rate(c) !== 1 ? rate(c) + '× · ' : '') + a.file.name;
     el.append(name);
     pins(el, c);
     for (const [s, e, k] of cutsIn(c)) {
       const q = Object.assign(document.createElement('u'), { className: `qt ${k}` + (selected === `q:${c.id}:${s}` ? ' sel' : ''), title: 'Silence. Click, then Delete to cut it' });
       q.dataset.q = `q:${c.id}:${s}`;
-      Object.assign(q.style, { left: (s - c.in) * pps + 'px', width: (e - s) * pps + 'px' });
+      Object.assign(q.style, { left: (s - c.in) / rate(c) * pps + 'px', width: (e - s) / rate(c) * pps + 'px' });
       el.append(q);
     }
     for (const side of ['l', 'r']) el.append(Object.assign(document.createElement('b'), { className: 'h ' + side }));
@@ -879,6 +881,8 @@ function render() {
   }
   const sound = !!p?.asset && !p.detached && p.hold == null && assets.get(p.asset).kind !== 'image', isText = !!p && !p.asset;
   $('mute').hidden = $('vol').hidden = !sound;
+  $('speed').hidden = !canDetach(p); // main-track videos with their own sound; a detached sound would fall out of step
+  if (!$('speed').hidden) $('speed').value = rate(p);
   const isPic = visual(p);
   $('scale').hidden = $('reset').hidden = $('cover').hidden = $('crop').hidden = !isPic;
   if (!isPic) cropping = false;
@@ -915,7 +919,7 @@ function render() {
 // Every clip edge and marker as a timeline time, and the magnet that pulls a dragged time onto one within 8 screen pixels.
 const stops = (skip, lists = [clips, audio, texts]) => lists.flat().filter((c) => c !== skip).flatMap((c) => {
   const s = 'at' in c ? c.at : startOf(c);
-  return [s, s + dur(c), ...(c.marks ?? []).filter((m) => m >= c.in && m < c.out).map((m) => s + m - c.in)];
+  return [s, s + dur(c), ...(c.marks ?? []).filter((m) => m >= c.in && m < c.out).map((m) => s + (m - c.in) / rate(c))];
 });
 const stick = (t, list) => (opt.snap && list.find((s) => Math.abs(s - t) * pps < 8)) || t; // shortcut: a stop at exactly 0 is skipped by ||, harmless since times clamp to 0 anyway
 
@@ -933,7 +937,7 @@ $('lane').onpointerdown = (e) => {
   if (qt) { // select a silence and jump to it; Delete cuts it
     selected = qt.dataset.q;
     const c = clips.find((k) => k.id === selected.split(':')[1]);
-    seek(startOf(c) + +selected.split(':')[2] - c.in);
+    seek(startOf(c) + (+selected.split(':')[2] - c.in) / rate(c));
     return render();
   }
   const blade = opt.split && e.target.closest('.clip');
@@ -982,7 +986,7 @@ $('lane').onpointerdown = (e) => {
     if (mode === 'click') { if (Math.hypot(dx, ev.clientY - y0) < 5) return; mode = 'move'; }
     if (mode === 'move' && c.asset) { // drag a picture up off the main track to float it over the video, or back down to rejoin it
       const row = $('track').getBoundingClientRect(), raw = (ev.clientX - $('lane').getBoundingClientRect().left) / pps;
-      if (!free && c.hold == null && ev.clientY < row.top - 6) { // shortcut: a freeze frame stays on the main track
+      if (!free && c.hold == null && rate(c) === 1 && ev.clientY < row.top - 6) { // shortcut: a freeze frame or a sped-up clip stays on the main track
         save();
         const i = clips.indexOf(c), next = clips[i + 1];
         if (next && !opt.magnet) next.gap = (next.gap ?? 0) + span(c);
@@ -1007,16 +1011,16 @@ $('lane').onpointerdown = (e) => {
     }
     if (mode === 'trim') {
       save();
-      const left = handle.classList.contains('l');
+      const left = handle.classList.contains('l'), r = rate(c);
       if (left) { // the left edge moves and everything else stays put: free clips shift their start, main-track clips leave a gap
         const pull = !free && opt.magnet; // magnet on: the clip just gets shorter and later clips close up, so there is no moving edge to snap
-        const d = Math.max(-Math.min(c.asset ? orig.in : Infinity, free ? orig.at : Infinity), Math.min(dur(orig) - MIN, pull ? dx / pps : stick(s0 + dx / pps, S) - s0));
-        c.in = orig.in + d;
+        const d = Math.max(-Math.min(c.asset ? orig.in / r : Infinity, free ? orig.at : Infinity), Math.min(dur(orig) - MIN, pull ? dx / pps : stick(s0 + dx / pps, S) - s0));
+        c.in = orig.in + d * r;
         if (free) c.at = orig.at + d;
         else if (!pull) c.gap = Math.max(0, (orig.gap ?? 0) + d); // dragging back left eats the gap first, then pushes later clips
       } else {
-        c.out = Math.min(c.hold != null ? STILL_MAX : c.asset ? assets.get(c.asset).duration : Infinity, Math.max(orig.in + MIN, orig.out + stick(s0 + dur(orig) + dx / pps, S) - s0 - dur(orig)));
-        if (!free && !opt.magnet && base.next) base.next.gap = Math.max(0, base.ng - (c.out - orig.out)); // magnet off: later clips stay put until the edge reaches them
+        c.out = Math.min(c.hold != null ? STILL_MAX : c.asset ? assets.get(c.asset).duration : Infinity, Math.max(orig.in + MIN * r, orig.out + (stick(s0 + dur(orig) + dx / pps, S) - s0 - dur(orig)) * r));
+        if (!free && !opt.magnet && base.next) base.next.gap = Math.max(0, base.ng - (c.out - orig.out) / r); // magnet off: later clips stay put until the edge reaches them
       }
       seek((free ? c.at : startOf(c)) + (left ? 0 : dur(c) - 0.02)); // show the frame being cut at
     } else if (free) {
@@ -1073,10 +1077,42 @@ const bitrate = () => { const [w, h] = outSize(); return Math.round(+$('qual').v
 function copyable(part) {
   const c = part ?? (clips.length === 1 && !clips[0].gap ? clips[0] : null);
   if (!c || assets.get(c.asset).kind !== 'video') return null;
-  const plain = !['px', 'py', 'rot', 'crop', 'fin', 'fout', 'mute', 'detached', 'hold'].some((k) => c[k]) && (c.zoom ?? 1) === 1 && (c.vol ?? 1) === 1;
+  const plain = !['px', 'py', 'rot', 'crop', 'fin', 'fout', 'mute', 'detached', 'hold'].some((k) => c[k]) && (c.zoom ?? 1) === 1 && (c.vol ?? 1) === 1 && rate(c) === 1;
   const clear = part ? ![...audio, ...texts].some((k) => cut(k, startOf(c), dur(c))) : !audio.length && !texts.length;
   const still = !focus.some((z) => z.end > startOf(c) && z.at < startOf(c) + dur(c)); // a focus zoom over it needs a re-encode
   return plain && clear && still && frameSize().join() === size(assets.get(c.asset).el).join() ? c : null;
+}
+
+// Speed change that keeps pitch (WSOLA): windows read r times faster, each nudged a few ms to line up with the one before.
+function stretch(chs, r, len, sr) {
+  const N = Math.round(sr * 0.04) & ~1, H = N / 2, tol = Math.round(sr * 0.006), x = chs[0], n = x.length;
+  const win = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / N)); // Hann at 50% overlap sums to 1
+  const out = chs.map(() => new Float32Array(len + N));
+  for (let o = 0, prev = -1; o < len; o += H) {
+    const ideal = Math.min(Math.max(0, n - N), Math.round(o * r));
+    let best = ideal, top = -Infinity;
+    if (prev >= 0 && prev + H + N <= n) for (let p = Math.max(0, ideal - tol); p <= Math.min(n - N, ideal + tol); p += 2) {
+      let c = 0;
+      for (let i = 0; i < H; i += 4) c += x[prev + H + i] * x[p + i]; // match the natural continuation of the last window
+      if (c > top) { top = c; best = p; }
+    }
+    chs.forEach((ch, k) => { for (let i = 0; i < N && best + i < n; i++) out[k][o + i] += ch[best + i] * win[i]; });
+    prev = best;
+  }
+  return out.map((a) => a.subarray(0, len));
+}
+async function stretched(sink, from, to, r, ctx) { // the source sound from..to, sped up r times
+  let sr = 0, parts = [];
+  for await (const { buffer, timestamp } of sink.buffers(from, to)) {
+    sr = buffer.sampleRate;
+    const skip = Math.max(0, Math.round((from - timestamp) * sr)), end = Math.min(buffer.length, Math.round((to - timestamp) * sr));
+    if (end > skip) parts.push([...Array(buffer.numberOfChannels)].map((_, k) => buffer.getChannelData(k).subarray(skip, end)));
+  }
+  sr ||= ctx.sampleRate;
+  const chs = [...Array(parts[0]?.length || 1)].map((_, k) => { const all = new Float32Array(parts.reduce((s, p) => s + p[0].length, 0)); let o = 0; for (const p of parts) { all.set(p[k] ?? p[0], o); o += p[0].length; } return all; });
+  const len = Math.max(1, Math.round((to - from) / r * sr)), out = stretch(chs, r, len, sr), buf = ctx.createBuffer(chs.length, len, sr);
+  out.forEach((a, k) => buf.copyToChannel(a, k));
+  return buf;
 }
 
 async function exportVideo(part) {
@@ -1244,14 +1280,17 @@ async function exportVideo(part) {
       } else {
         const [dw, dh, z] = fitted(c);
         const sink = new CanvasSink(await open(c.asset).getPrimaryVideoTrack(), { width: Math.round(dw * z), height: Math.round(dh * z), fit: 'fill', poolSize: 2 });
+        let next = 0; // sped up: frames go out on a 30 fps grid, each slot showing the source frame under it, so the file doesn't get 120 fps
         for await (const f of sink.canvases(c.in, c.out)) {
           if (stop) return;
-          const ts = Math.max(0, f.timestamp - c.in), end = Math.min(dur(c), f.timestamp + f.duration - c.in);
+          const ts = Math.max(0, (f.timestamp - c.in) / rate(c)), end = Math.min(dur(c), (f.timestamp + f.duration - c.in) / rate(c));
           if (end <= ts) continue;
-          place(c, ts, () => ctx.drawImage(f.canvas, -dw / 2, -dh / 2, dw, dh), true, start + ts);
-          await tops(start + ts);
-          await vsrc.add(start + ts, end - ts);
-          progress((start + ts) / T);
+          for (const [t, e] of rate(c) > 1 ? (function* () { for (; next < end - 1e-6; next += FRAME) yield [next, Math.min(dur(c), next + FRAME)]; })() : [[ts, end]]) {
+            place(c, t, () => ctx.drawImage(f.canvas, -dw / 2, -dh / 2, dw, dh), true, start + t);
+            await tops(start + t);
+            await vsrc.add(start + t, e - t);
+            progress((start + t) / T);
+          }
         }
       }
       if (stop) return;
@@ -1278,7 +1317,14 @@ async function exportVideo(part) {
         [lo, s.at + (s.fin ?? 0), s.at + dur(s) - (s.fout ?? 0), hi].filter((p) => p >= lo && p <= hi).sort((x, y) => x - y)
           .forEach((p, i) => level.gain[i ? 'linearRampToValueAtTime' : 'setValueAtTime'](gain(s) * fade(s, p - s.at), p - a));
         level.connect(off.destination);
-        const from = s.in + lo - s.at, to = s.in + hi - s.at; // the same span in the source file
+        const from = s.in + (lo - s.at) * rate(s), to = s.in + (hi - s.at) * rate(s); // the same span in the source file
+        if (rate(s) !== 1) { // sped up or slowed down: the span is stretched to fit, keeping the voice's pitch
+          const node = off.createBufferSource();
+          node.buffer = await stretched(sink, from, to, rate(s), off);
+          node.connect(level);
+          node.start(lo - a);
+          continue;
+        }
         for await (const { buffer, timestamp } of sink.buffers(from, to)) {
           const skip = Math.max(0, from - timestamp), len = Math.min(buffer.duration, to - timestamp) - skip;
           if (len <= 0) continue;
@@ -1571,6 +1617,15 @@ const tweak = (id, apply) => {
   $(id).onchange = () => { tweaking = false; };
 };
 tweak('vol', (c, v) => { c.vol = +v; c.mute = false; });
+$('speed').onchange = (e) => { // the clip gets shorter or longer; with link on, what sits after it moves with it
+  const c = picked();
+  if (!c) return;
+  commit();
+  const tied = anchors(), into = (time - startOf(c)) / dur(c);
+  c.speed = +e.target.value === 1 ? undefined : +e.target.value;
+  retie(tied);
+  seek(into >= 0 && into <= 1 ? startOf(c) + into * dur(c) : time); render();
+};
 tweak('scale', (c, v) => { c.zoom = +v; });
 tweak('opac', (c, v) => { c.opacity = +v; });
 tweak('fin', (c, v) => { c.fin = +v; });
@@ -1706,5 +1761,11 @@ if (location.hash === '#selftest') {
   const db = (...runs) => runs.flatMap(([n, v]) => Array(n).fill(v)); // windows of WIN seconds
   console.assert(JSON.stringify(quietRanges(db([30, -10], [50, -60], [30, -10]))) === '[[0.75,1.45]]', 'a 1s pause is found, padded');
   console.assert(quietRanges(db([30, -10], [20, -60], [30, -10])).length === 0 && quietRanges(db([100, -10])).length === 0, 'short pauses and nonstop sound are kept');
+  clips = [{ id: 'a', asset: 'x', in: 2, out: 6, speed: 2 }];
+  console.assert(dur(clips[0]) === 2 && src(clips[0], 1) === 4 && total() === 2, 'a 2x clip takes half the time');
+  clips = [];
+  { const sr = 8000, x = Float32Array.from({ length: sr * 2 }, (_, i) => Math.sin(2 * Math.PI * 200 * i / sr)), [y] = stretch([x], 2, sr, sr);
+    let z = 0; for (let i = 1; i < y.length; i++) if (y[i - 1] < 0 && y[i] >= 0) z++;
+    console.assert(y.length === sr && Math.abs(z - 200) < 6, 'stretch: 2x is half as long, same pitch', z); }
   console.log('selftest done');
 }

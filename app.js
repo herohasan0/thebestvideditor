@@ -1532,15 +1532,18 @@ $('box').onpointerdown = (e) => {
     addEventListener('pointerup', () => removeEventListener('pointermove', move), { once: true });
     return;
   }
-  if (c.shape && e.target.matches('.n, .e, .s, .w')) { // stretch one way from the centre: a side handle sets the width or the height
-    const wide = e.target.matches('.e, .w'), rad = rot * Math.PI / 180, W0 = c.size * c.ar;
+  if (c.shape && e.target.matches('.n, .e, .s, .w')) { // a side handle moves that side only, as in crop; the opposite side stays put
+    const wide = e.target.matches('.e, .w'), sign = e.target.matches('.e, .s') ? 1 : -1, rad = rot * Math.PI / 180;
+    const [ux, uy] = wide ? [Math.cos(rad), Math.sin(rad)] : [-Math.sin(rad), Math.cos(rad)]; // the shape's own axis on screen
+    const W0 = c.size * c.ar, H0 = c.size, x0 = c.x, y0 = c.y; // sizes in frame heights
+    const [lo, hi] = wide ? [0.3 * H0, 8 * H0] : [Math.max(0.03, W0 / 8), Math.min(1, W0 / 0.3)]; // the Width and Size sliders' limits
     const move = (ev) => {
       if (!saved) commit();
       saved = true;
-      const mx = ev.clientX - cx, my = ev.clientY - cy, half = Math.abs(wide ? mx * Math.cos(rad) + my * Math.sin(rad) : my * Math.cos(rad) - mx * Math.sin(rad));
-      const v = 2 * half / f.height; // in frame heights, as size is
-      if (wide) c.ar = Math.min(8, Math.max(0.3, v / c.size));
-      else { c.size = Math.min(1, Math.max(0.03, v)); c.ar = Math.min(8, Math.max(0.3, W0 / c.size)); } // the width stays put
+      const L0 = wide ? W0 : H0, L = Math.min(hi, Math.max(lo, L0 + sign * ((ev.clientX - e.clientX) * ux + (ev.clientY - e.clientY) * uy) / f.height));
+      if (wide) c.ar = L / H0; else { c.size = L; c.ar = W0 / L; } // the other size stays as it was
+      const half = sign * (L - L0) / 2 * f.height; // the centre follows the moving side halfway
+      c.x = x0 + half * ux / f.width; c.y = y0 + half * uy / f.height;
       sync(); render();
     };
     addEventListener('pointermove', move);

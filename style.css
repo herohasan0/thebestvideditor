@@ -125,6 +125,8 @@ body:has(#split[aria-pressed=true]) .clip, body:has(#split[aria-pressed=true]) .
 #box .n, #box .e, #box .s, #box .w { display: none; } /* side handles: crop mode only, to cut one edge at a time */
 #box.crop .n, #box.crop .s { display: block; left: 50%; width: 22px; height: 8px; margin: -4px -11px; cursor: ns-resize; }
 #box.crop .e, #box.crop .w { display: block; top: 50%; width: 8px; height: 22px; margin: -11px -4px; cursor: ew-resize; }
+#box.free .n, #box.free .s { display: block; left: 50%; width: 22px; height: 8px; margin: -4px -11px; border-radius: 4px; cursor: ns-resize; } /* box, highlight and spotlight: stretch one way */
+#box.free .e, #box.free .w { display: block; top: 50%; width: 8px; height: 22px; margin: -11px -4px; border-radius: 4px; cursor: ew-resize; }
 #box .n { top: 0; } #box .s { top: 100%; } #box .w { left: 0; } #box .e { left: 100%; }
 #box .nw { left: 0; top: 0; cursor: nwse-resize; }
 #box .ne { left: 100%; top: 0; cursor: nesw-resize; }

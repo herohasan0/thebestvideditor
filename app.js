@@ -724,6 +724,7 @@ function drawBox() {
   const [w, h, fw, fh] = extent(c), [dx, dy] = offset(c), k = cropOf(c), r = (c.rot ?? 0) * Math.PI / 180;
   const sx = (k.l - k.r) / 2 * w, sy = (k.t - k.b) / 2 * h; // a lopsided crop moves the box's centre, along the picture's own axes
   box.classList.toggle('crop', cropping);
+  box.classList.toggle('free', !cropping && !!c.shape && c.shape !== 'arrow' && c.shape !== 'pen'); // box, highlight and spotlight stretch from their sides
   Object.assign(box.style, {
     width: w * (1 - k.l - k.r) / fw * 100 + '%', height: h * (1 - k.t - k.b) / fh * 100 + '%',
     left: (0.5 + dx + (sx * Math.cos(r) - sy * Math.sin(r)) / fw) * 100 + '%', top: (0.5 + dy + (sx * Math.sin(r) + sy * Math.cos(r)) / fh) * 100 + '%',
@@ -1525,6 +1526,21 @@ $('box').onpointerdown = (e) => {
       const mx = ev.clientX - e.clientX, my = ev.clientY - e.clientY;
       const lx = (mx * Math.cos(rad) - my * Math.sin(rad)) / (w * s), ly = (mx * Math.sin(rad) + my * Math.cos(rad)) / (h * s); // travel along the picture's own axes, as fractions of its size
       c.crop = { ...k0, ...(across && (west ? { l: lim(k0.l + lx, k0.r) } : { r: lim(k0.r - lx, k0.l) })), ...(down && (north ? { t: lim(k0.t + ly, k0.b) } : { b: lim(k0.b - ly, k0.t) })) };
+      sync(); render();
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', () => removeEventListener('pointermove', move), { once: true });
+    return;
+  }
+  if (c.shape && e.target.matches('.n, .e, .s, .w')) { // stretch one way from the centre: a side handle sets the width or the height
+    const wide = e.target.matches('.e, .w'), rad = rot * Math.PI / 180, W0 = c.size * c.ar;
+    const move = (ev) => {
+      if (!saved) commit();
+      saved = true;
+      const mx = ev.clientX - cx, my = ev.clientY - cy, half = Math.abs(wide ? mx * Math.cos(rad) + my * Math.sin(rad) : my * Math.cos(rad) - mx * Math.sin(rad));
+      const v = 2 * half / f.height; // in frame heights, as size is
+      if (wide) c.ar = Math.min(8, Math.max(0.3, v / c.size));
+      else { c.size = Math.min(1, Math.max(0.03, v)); c.ar = Math.min(8, Math.max(0.3, W0 / c.size)); } // the width stays put
       sync(); render();
     };
     addEventListener('pointermove', move);

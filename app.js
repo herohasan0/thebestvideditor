@@ -28,7 +28,7 @@ const uid = () => crypto.randomUUID();
 const dur = (c) => c.out - c.in;
 // How visible and loud a clip is `t` seconds into it: 0..1 along its fade in (fin) and fade out (fout), both in seconds.
 const fade = (c, t) => Math.max(0, Math.min(1, c.fin ? t / c.fin : 1, c.fout ? (dur(c) - t) / c.fout : 1));
-const gain = (c) => (c.mute || c.detached ? 0 : c.vol ?? 1); // per-clip volume, 0..1; a detached video clip's sound lives on the audio track
+const gain = (c) => (c.mute || c.detached || c.hold != null ? 0 : c.vol ?? 1); // per-clip volume, 0..1; a detached video clip's sound lives on the audio track; a freeze frame is silent
 // A main-track clip's place inside the frame: px, py are fractions of the frame around its centre, rot is degrees.
 const xf = (c) => `translate(${(c.px ?? 0) * 100}%, ${(c.py ?? 0) * 100}%) rotate(${c.rot ?? 0}deg) scale(${c.zoom ?? 1})`;
 // Focus zoom (Z while playing): the main track glides in towards the mouse, follows it smoothly, and glides out on the next Z.
@@ -358,7 +358,6 @@ async function makeWave(id) {
 // Loudness in 20 ms windows; a stretch well below the recording's own speech level for long enough is a silence.
 // Stored on the asset in source seconds, so the red marks stay right through trims, splits and moves.
 const WIN = 0.02, QUIET_MIN = 0.75, PAD = 0.15; // window, shortest pause worth cutting, breath left on each side (seconds)
-let showQuiet = false;
 function quietRanges(db) { // db: loudness per window -> [[start, end]] seconds to cut
   const sorted = db.filter(Number.isFinite).sort((x, y) => x - y), q = (p) => sorted[Math.floor(p * (sorted.length - 1))] ?? -100;
   const floor = q(0.1), loud = q(0.95);
@@ -393,53 +392,70 @@ async function findQuiet(id, step) { // step(fraction done) reports progress
     input.dispose();
   }
 }
-const quietIn = (c) => (showQuiet && assets.get(c.asset)?.quiet || []) // the silences inside a main clip, clipped to its trim
-  .map(([s, e]) => [Math.max(s, c.in), Math.min(e, c.out)]).filter(([s, e]) => e - s >= MIN);
-const talkers = () => clips.filter((c) => !c.detached && assets.get(c.asset).kind === 'video'); // shortcut: a detached sound would fall out of sync, so those clips are skipped
-// Cut silences out of main clips and close the gaps; with link on, audio and texts after a cut move left with the picture.
-function dropQuiet(list) { // list: [[clip, start, end]] in the clip's source seconds
+// ---------- marks to cut ----------
+const KINDS = {
+  quiet: { btn: 'silence', label: 'Silences', one: 'silence', many: 'silences', find: findQuiet },
+};
+const show = { quiet: false };
+const cutsIn = (c) => c.hold != null ? [] : Object.keys(KINDS).flatMap((k) => (show[k] && assets.get(c.asset)?.[k] || []) // the marks inside a main clip, clipped to its trim
+  .map(([s, e]) => [Math.max(s, c.in), Math.min(e, c.out), k]).filter(([s, e]) => e - s >= MIN));
+const markOf = (sel) => { // a selected mark 'q:clip:start' -> [clip, start, end, kind]
+  const [, id, s] = sel?.startsWith('q:') ? sel.split(':') : [], c = id && clips.find((k) => k.id === id), m = c && cutsIn(c).find(([a]) => a === +s);
+  return m && [c, ...m];
+};
+const talkers = () => clips.filter((c) => !c.detached && c.hold == null && assets.get(c.asset).kind === 'video'); // shortcut: a detached sound would fall out of sync, so those clips are skipped
+// Cut stretches out of main clips and close the gaps; with link on, audio and texts after a cut move left with the picture.
+function dropQuiet(list) { // list: [[clip, start, end]] in the clip's source seconds; overlaps are fine
   pause(); commit();
-  const gone = list.map(([c, s, e]) => [startOf(c) + s - c.in, e - s]); // timeline start and length of each cut
+  const merged = [...new Set(list.map(([c]) => c))].flatMap((c) => list.filter(([k]) => k === c).sort((x, y) => x[1] - y[1])
+    .reduce((m, [, s, e]) => { const l = m.at(-1); if (l && s <= l[2]) l[2] = Math.max(l[2], e); else m.push([c, s, e]); return m; }, []));
+  const gone = merged.map(([c, s, e]) => [startOf(c) + s - c.in, e - s]); // timeline start and length of each cut
   const shift = (t) => gone.reduce((d, [at, n]) => d + (t > at ? Math.min(n, t - at) : 0), 0);
   if (opt.link) for (const k of [...audio, ...texts]) k.at -= shift(k.at);
   const now = time - shift(time);
-  for (const c of new Set(list.map(([c]) => c))) {
+  for (const c of new Set(merged.map(([c]) => c))) {
     const parts = [];
     let from = c.in;
-    for (const [, s, e] of list.filter(([k]) => k === c).sort((x, y) => x[1] - y[1])) { if (s - from >= MIN) parts.push([from, s]); from = e; }
+    for (const [, s, e] of merged.filter(([k]) => k === c)) { if (s - from >= MIN) parts.push([from, s]); from = e; }
     if (c.out - from >= MIN) parts.push([from, c.out]);
     clips.splice(clips.indexOf(c), 1, ...parts.map(([a, b], i) => ({ ...c, id: i ? uid() : c.id, in: a, out: b, gap: i ? 0 : c.gap, fin: i ? 0 : c.fin, fout: i === parts.length - 1 ? c.fout : 0 })));
   }
   selected = null;
   seek(now); render();
 }
-async function silences() {
-  const btn = $('silence');
+async function scan(kind) {
+  const K = KINDS[kind], btn = $(K.btn);
   if (btn.ariaBusy === 'true') return; // already scanning
-  if (showQuiet) { showQuiet = false; return render(); } // second click hides the marks
+  if (show[kind]) { show[kind] = false; return render(); } // second click hides the marks
   const vids = talkers();
-  if (!vids.length) return toast('Silence removal works on videos on the main track');
+  if (!vids.length) return toast(`Finding ${K.many} works on videos on the main track`);
   pause();
-  const todo = [...new Set(vids.map((c) => c.asset))].filter((id) => !assets.get(id).quiet);
+  const todo = [...new Set(vids.map((c) => c.asset))].filter((id) => !assets.get(id)[kind]);
   const secs = todo.reduce((d, id) => d + assets.get(id).duration, 0);
   let done = 0;
   btn.ariaBusy = 'true';
-  btn.textContent = 'Finding silences…';
-  for (const id of todo) {
-    await findQuiet(id, (f) => { btn.textContent = `Finding silences ${Math.round((done + f * assets.get(id).duration) / secs * 100)}%`; });
-    done += assets.get(id).duration;
+  btn.textContent = `Finding ${K.many}…`;
+  try {
+    for (const id of todo) {
+      await K.find(id, (f, what) => { btn.textContent = `${what || 'Finding ' + K.many} ${Math.round((what ? f : (done + f * assets.get(id).duration) / secs) * 100)}%`; });
+      done += assets.get(id).duration;
+    }
+  } catch (err) {
+    console.warn(err);
+    return toast(`Couldn't look for ${K.many}: ${err.message}`);
+  } finally {
+    btn.ariaBusy = 'false'; render();
   }
-  btn.ariaBusy = 'false';
-  showQuiet = true;
-  const all = talkers().flatMap((c) => quietIn(c).map((q) => [c, ...q]));
+  show[kind] = true;
+  const all = talkers().flatMap((c) => cutsIn(c).filter((m) => m[2] === kind).map((m) => [c, ...m]));
   render();
-  if (!all.length) { showQuiet = false; render(); return toast('No silences found'); }
-  const n = all.reduce((d, [, s, e]) => d + e - s, 0);
-  if (await ask(`Found ${all.length} silence${all.length > 1 ? 's' : ''}, ${n.toFixed(1)}s in all, marked in red on the timeline.`, 'Remove all', 'Review')) {
+  if (!all.length) { show[kind] = false; render(); return toast(`No ${K.many} found`); }
+  const n = all.reduce((d, [, s, e]) => d + e - s, 0), what = all.length > 1 ? K.many : K.one;
+  if (await ask(`Found ${all.length} ${what}, ${n.toFixed(1)}s in all, marked on the timeline.`, 'Remove all', 'Review')) {
     dropQuiet(all);
-    showQuiet = false; render(); // nothing left to mark
-    toast(`Removed ${all.length} silence${all.length > 1 ? 's' : ''}. The video is ${n.toFixed(1)}s shorter. Undo brings them back.`);
-  } else toast('Click a red mark, then press Delete to cut it');
+    show[kind] = false; render(); // nothing left to mark
+    toast(`Removed ${all.length} ${what}. The video is ${n.toFixed(1)}s shorter. Undo brings them back.`);
+  } else toast('Click a mark, then press Delete to cut it, or right-click it');
 }
 
 // ---------- preview ----------
@@ -463,7 +479,7 @@ function sync() {
   }
   const f = on ? fade(hit.clip, time - hit.start) : 1;
   if (on) Object.assign(on.el.style, { transform: camCss(time) + xf(hit.clip), clipPath: clipOf(hit.clip), opacity: f });
-  if (on?.kind === 'video') { on.el.volume = gain(hit.clip) * f; follow(on.el, hit.clip.in + time - hit.start, playing); }
+  if (on?.kind === 'video') { const h = hit.clip.hold; on.el.volume = gain(hit.clip) * f; if (h != null) on.el.pause(); follow(on.el, h ?? hit.clip.in + time - hit.start, playing && h == null); } // a freeze frame holds one paused frame
   for (const [id, el] of players) if (!audio.some((c) => c.id === id)) { el.pause?.(); el.remove(); players.delete(id); }
   for (const c of audio) {
     const a = assets.get(c.asset), pic = visual(c), inside = time >= c.at && time < c.at + dur(c);
@@ -517,22 +533,36 @@ function tick() {
   }
   if (t >= total()) { pause(); seek(total()); return; }
   time = t;
-  if (rec) { const [, x, y] = rec.pts.at(-1), r = (v) => Math.round(v * 1e3) / 1e3; rec.pts.push([r(t), r(x + (mouse[0] - x) * 0.08), r(y + (mouse[1] - y) * 0.08)]); } // eased, so a shaky hand still pans smoothly
+  if (rec) { const [, x, y] = rec.pts.at(-1), [mx, my] = rec.follow ? mouse : [x, y], r = (v) => Math.round(v * 1e3) / 1e3; rec.pts.push([r(t), r(x + (mx - x) * 0.08), r(y + (my - y) * 0.08)]); } // eased, so a shaky hand still pans smoothly; still while Z is up
   sync(); paint();
   requestAnimationFrame(tick);
 }
 
 // ---------- edits ----------
-// Z starts a focus zoom at the playhead and Z again ends it; a new one replaces any it overlaps.
+// Z zooms in on the mouse and stays put, so the mouse is free for other things; hold Z to follow the mouse, tap Z again to zoom out.
+// A new zoom replaces any it overlaps.
 // shortcut: zooms stay at their timeline seconds when clips are moved or cut; tie them to clips if that bites
-function zoomKey() {
-  if (!rec) {
-    if (!playing) return toast('Play the video, then press Z with the mouse on what to zoom into');
-    rec = { id: uid(), at: time, z: opt.zl, pts: [[time, ...mouse]] };
-    return;
-  }
+let zDown = 0; // when Z went down, 0 while it is up
+function zPress() {
+  if (!playing) return toast('Play the video, then press Z with the mouse on what to zoom into. Hold Z to follow the mouse.');
+  zDown = performance.now();
+  if (rec) rec.follow = true;
+  else rec = { id: uid(), at: time, z: opt.zl, pts: [[time, ...mouse]], follow: true, fresh: true };
+}
+function zRelease() {
+  const held = performance.now() - zDown;
+  if (!zDown || !rec) return (zDown = 0);
+  zDown = 0;
+  rec.follow = false;
+  if (rec.fresh) rec.fresh = false; // the press that started it: stay zoomed
+  else if (held < 250) zoomKey(); // a tap while zoomed: zoom out
+}
+addEventListener('keyup', (e) => { if (e.key.toLowerCase() === 'z') zRelease(); });
+addEventListener('blur', zRelease);
+function zoomKey() { // ends the zoom being recorded
+  if (!rec) return;
   commit();
-  const z = { ...rec, end: Math.min(total(), time + EASE) };
+  const { follow, fresh, ...z } = { ...rec, end: Math.min(total(), time + EASE) };
   rec = null;
   focus = focus.filter((k) => k.end <= z.at || k.at >= z.end).concat(z);
   sync(); render();
@@ -560,6 +590,31 @@ function split() {
   render();
 }
 
+// Freeze frame: the picture under the playhead holds still for FREEZE seconds and the rest of the clip plays after it.
+// Like CapCut, Premiere and Final Cut, the frozen part is silent; music on the audio track keeps playing.
+// A freeze is a main-track clip with hold: the source second it shows; in..out only give its length.
+const FREEZE = 3;
+function freeze() {
+  const hit = locate(time), c = hit?.clip;
+  if (!c || c.hold != null || assets.get(c.asset).kind !== 'video') return toast('Put the playhead on a video on the main track to freeze that frame');
+  pause(); commit();
+  const at = c.in + time - hit.start, hold = Math.min(at, assets.get(c.asset).duration - 1 / 30);
+  const still = { ...c, id: uid(), in: 0, out: FREEZE, hold, gap: 0, fin: 0, fout: 0, marks: [] };
+  const parts = [...(at - c.in >= MIN ? [{ ...c, out: at, fout: 0 }] : []), still, ...(c.out - at >= MIN ? [{ ...c, id: uid(), in: at, gap: 0, fin: 0 }] : [])];
+  if (parts[0] === still) still.gap = c.gap; // frozen at the clip's very start: the freeze takes over its gap
+  clips.splice(hit.i, 1, ...parts);
+  const later = (t) => t >= time - 1e-6;
+  if (opt.link) for (const k of [...audio, ...texts]) if (later(k.at)) k.at += FREEZE; // what comes after moves with the picture
+  for (const s of audio.filter((k) => k.snd && k.asset === c.asset && k.at < time && k.at + dur(k) > time)) { // a detached sound pauses too, so it stays in sync
+    const right = { ...s, id: uid(), in: s.in + time - s.at, at: time + FREEZE, fin: 0 };
+    s.out = right.in; s.fout = 0;
+    audio.push(right);
+  }
+  for (const z of focus) if (later(z.at)) { z.at += FREEZE; z.end += FREEZE; z.pts = z.pts.map(([t, x, y]) => [t + FREEZE, x, y]); }
+  selected = still.id; // drag its right edge to make it longer or shorter
+  seek(time); render();
+}
+
 // A marker is a pin on a clip, stored as a time in the clip's source so it stays on the same moment through trims, splits and moves.
 function mark() {
   const s = audio.find((c) => c.id === selected && time >= c.at && time <= c.at + dur(c)); // a selected audio clip under the playhead wins, as in split()
@@ -575,7 +630,7 @@ const pins = (el, c) => el.append(...(c.marks ?? []).filter((m) => m >= c.in && 
   .map((m) => Object.assign(document.createElement('u'), { className: 'pin', title: 'Marker (M at the playhead removes it)', style: `left:${(m - c.in) * pps}px` })));
 
 // Move a video clip's sound onto the audio track as its own clip, in the same place, so it can be edited or deleted alone.
-const canDetach = (c) => clips.includes(c) && !c.detached && assets.get(c.asset).kind === 'video';
+const canDetach = (c) => clips.includes(c) && !c.detached && c.hold == null && assets.get(c.asset).kind === 'video';
 function detach() {
   const c = picked();
   if (!canDetach(c)) return;
@@ -589,8 +644,8 @@ function detach() {
 
 function remove() {
   if (selected?.startsWith('q:')) { // a red silence mark
-    const [, id, s] = selected.split(':'), c = clips.find((k) => k.id === id), q = c && quietIn(c).find(([a]) => a === +s);
-    return q && dropQuiet([[c, ...q]]);
+    const m = markOf(selected);
+    return m && dropQuiet([m]);
   }
   const behind = selected?.startsWith('gap:') && clips.find((c) => 'gap:' + c.id === selected);
   if (behind) { // a selected gap: close it, pulling everything after it left
@@ -606,7 +661,15 @@ function remove() {
     const i = list.findIndex((c) => c.id === selected);
     if (i < 0) continue;
     pause(); commit();
-    const tied = anchors(), next = list === clips && clips[i + 1];
+    let tied = anchors();
+    const next = list === clips && clips[i + 1], gone = list[i];
+    if (list === audio && opt.magnet && !visual(gone)) { // magnet: sound pieces that followed it end to end slide left to close the hole, as on the main track
+      let end = gone.at + dur(gone), k;
+      const chain = [];
+      while ((k = audio.find((a) => a !== gone && !visual(a) && !chain.includes(a) && Math.abs(a.at - end) < 1e-3))) { chain.push(k); end = k.at + dur(k); }
+      tied = tied.filter(([a]) => !chain.includes(a)); // these move with the magnet, not with the video under them
+      for (const a of chain) a.at -= dur(gone);
+    }
     if (next && !opt.magnet) next.gap = (next.gap ?? 0) + span(clips[i]); // magnet off: leave a hole where the clip was
     list.splice(i, 1);
     retie(tied);
@@ -702,23 +765,23 @@ function render() {
       el.style.setProperty('--strip', `url(${a.strip})`);
       el.style.setProperty('--tw', a.tileW + 'px');
       for (let i = 0; i < Math.min(400, Math.ceil(w / a.tileW)); i++) {
-        const at = c.in + (i + 0.5) * a.tileW / pps;
+        const at = c.hold ?? c.in + (i + 0.5) * a.tileW / pps;
         const idx = Math.min(a.tiles - 1, Math.floor(at / a.duration * a.tiles));
         el.append(Object.assign(document.createElement('i'), { style: `background-position:${-idx * a.tileW}px 0` }));
       }
     }
-    if (a.kind === 'video' && !c.detached) { // the clip's sound, in a strip under the thumbnails; a detached one shows on the audio track instead
+    if (a.kind === 'video' && !c.detached && c.hold == null) { // the clip's sound, in a strip under the thumbnails; a detached one shows on the audio track instead
       const wv = Object.assign(document.createElement('em'), { className: 'wv' });
       if (a.wave) Object.assign(wv.style, { backgroundImage: `url(${a.wave})`, backgroundSize: `${a.duration * pps}px 100%`, backgroundPosition: `${-c.in * pps}px 0` });
       else if (!a.waving && a.busy == null) makeWave(c.asset); // waits for the small copy, as on the audio track
       el.append(wv);
     }
     const name = document.createElement('span');
-    name.textContent = a.file.name;
+    name.textContent = c.hold != null ? 'Freeze frame' : a.file.name;
     el.append(name);
     pins(el, c);
-    for (const [s, e] of quietIn(c)) {
-      const q = Object.assign(document.createElement('u'), { className: 'qt' + (selected === `q:${c.id}:${s}` ? ' sel' : ''), title: 'Silence. Click, then Delete to cut it' });
+    for (const [s, e, k] of cutsIn(c)) {
+      const q = Object.assign(document.createElement('u'), { className: `qt ${k}` + (selected === `q:${c.id}:${s}` ? ' sel' : ''), title: 'Silence. Click, then Delete to cut it' });
       q.dataset.q = `q:${c.id}:${s}`;
       Object.assign(q.style, { left: (s - c.in) * pps + 'px', width: (e - s) * pps + 'px' });
       el.append(q);
@@ -787,8 +850,9 @@ function render() {
     marks.push(m);
   }
   for (const z of focus) {
-    const m = Object.assign(document.createElement('div'), { className: 'zm' + (z.id === selected ? ' sel' : ''), title: 'Zoom. Click, then Delete to remove' });
+    const m = Object.assign(document.createElement('div'), { className: 'zm' + (z.id === selected ? ' sel' : ''), title: 'Zoom. Drag its ends to make it longer or shorter. Click, then Delete to remove' });
     m.dataset.id = z.id;
+    m.append(Object.assign(document.createElement('b'), { className: 'l' }), Object.assign(document.createElement('b'), { className: 'r' }));
     Object.assign(m.style, { left: z.at * pps + 'px', width: (z.end - z.at) * pps + 'px' });
     marks.push(m);
   }
@@ -813,7 +877,7 @@ function render() {
     $('pname').textContent = p.asset ? assets.get(p.asset).file.name : p.shape ? SHAPES[p.shape].name : 'Text';
     for (const k of ['fin', 'fout']) { $(k).value = p[k] ?? 0; $(k + '-s').textContent = (p[k] ?? 0).toFixed(1) + 's'; }
   }
-  const sound = !!p?.asset && !p.detached && assets.get(p.asset).kind !== 'image', isText = !!p && !p.asset;
+  const sound = !!p?.asset && !p.detached && p.hold == null && assets.get(p.asset).kind !== 'image', isText = !!p && !p.asset;
   $('mute').hidden = $('vol').hidden = !sound;
   const isPic = visual(p);
   $('scale').hidden = $('reset').hidden = $('cover').hidden = $('crop').hidden = !isPic;
@@ -838,7 +902,7 @@ function render() {
     $('mute').ariaPressed = !!p.mute;
   }
 
-  if ($('silence').ariaBusy !== 'true') $('silence').textContent = showQuiet ? 'Hide silences' : 'Silences';
+  for (const [k, K] of Object.entries(KINDS)) if ($(K.btn).ariaBusy !== 'true') $(K.btn).textContent = show[k] ? 'Hide ' + K.label.toLowerCase() : K.label;
   $('undo').disabled = !undo.length;
   $('redo').disabled = !redo.length;
   $('del').disabled = !selected;
@@ -883,6 +947,22 @@ $('lane').onpointerdown = (e) => {
   const c = el && [...clips, ...audio, ...texts].find((k) => k.id === el.dataset.id);
   let orig = c && { ...c }, free = c && 'at' in c; // both change if the clip is dragged to the other kind of track
   const tAt = (ev) => stick((ev.clientX - $('lane').getBoundingClientRect().left) / pps, stops());
+  const zh = e.target.closest('.zm b');
+  if (zh) { // drag a zoom's start or end; it keeps the camera path it has, holding the first or last spot past it
+    const z = focus.find((k) => k.id === zh.parentElement.dataset.id), left = zh.matches('.l'), others = focus.filter((k) => k !== z);
+    let saved = false;
+    selected = z.id; render();
+    const move = (ev) => {
+      if (!saved) { commit(); saved = true; }
+      const t = stick((ev.clientX - $('lane').getBoundingClientRect().left) / pps, [...stops(), time]);
+      if (left) z.at = Math.max(0, ...others.filter((k) => k.end <= z.at).map((k) => k.end), Math.min(t, z.end - 2 * EASE));
+      else z.end = Math.min(total(), ...others.filter((k) => k.at >= z.end).map((k) => k.at), Math.max(t, z.at + 2 * EASE));
+      seek(left ? z.at + EASE : z.end - EASE); render(); // show the zoomed picture near the edge being moved
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', () => removeEventListener('pointermove', move), { once: true });
+    return;
+  }
   const s0 = c && (free ? c.at : startOf(c)), grab = c && (x0 - $('lane').getBoundingClientRect().left) / pps - s0; // how far into the clip it was grabbed
   let S = c ? [...stops(c, free ? undefined : [audio, texts]), time] : []; // what the dragged clip's edges snap to; main clips skip their own track, which moves with them
   let tied = c && !free ? anchors() : [];
@@ -902,7 +982,7 @@ $('lane').onpointerdown = (e) => {
     if (mode === 'click') { if (Math.hypot(dx, ev.clientY - y0) < 5) return; mode = 'move'; }
     if (mode === 'move' && c.asset) { // drag a picture up off the main track to float it over the video, or back down to rejoin it
       const row = $('track').getBoundingClientRect(), raw = (ev.clientX - $('lane').getBoundingClientRect().left) / pps;
-      if (!free && ev.clientY < row.top - 6) {
+      if (!free && c.hold == null && ev.clientY < row.top - 6) { // shortcut: a freeze frame stays on the main track
         save();
         const i = clips.indexOf(c), next = clips[i + 1];
         if (next && !opt.magnet) next.gap = (next.gap ?? 0) + span(c);
@@ -935,7 +1015,7 @@ $('lane').onpointerdown = (e) => {
         if (free) c.at = orig.at + d;
         else if (!pull) c.gap = Math.max(0, (orig.gap ?? 0) + d); // dragging back left eats the gap first, then pushes later clips
       } else {
-        c.out = Math.min(c.asset ? assets.get(c.asset).duration : Infinity, Math.max(orig.in + MIN, orig.out + stick(s0 + dur(orig) + dx / pps, S) - s0 - dur(orig)));
+        c.out = Math.min(c.hold != null ? STILL_MAX : c.asset ? assets.get(c.asset).duration : Infinity, Math.max(orig.in + MIN, orig.out + stick(s0 + dur(orig) + dx / pps, S) - s0 - dur(orig)));
         if (!free && !opt.magnet && base.next) base.next.gap = Math.max(0, base.ng - (c.out - orig.out)); // magnet off: later clips stay put until the edge reaches them
       }
       seek((free ? c.at : startOf(c)) + (left ? 0 : dur(c) - 0.02)); // show the frame being cut at
@@ -993,7 +1073,7 @@ const bitrate = () => { const [w, h] = outSize(); return Math.round(+$('qual').v
 function copyable(part) {
   const c = part ?? (clips.length === 1 && !clips[0].gap ? clips[0] : null);
   if (!c || assets.get(c.asset).kind !== 'video') return null;
-  const plain = !['px', 'py', 'rot', 'crop', 'fin', 'fout', 'mute', 'detached'].some((k) => c[k]) && (c.zoom ?? 1) === 1 && (c.vol ?? 1) === 1;
+  const plain = !['px', 'py', 'rot', 'crop', 'fin', 'fout', 'mute', 'detached', 'hold'].some((k) => c[k]) && (c.zoom ?? 1) === 1 && (c.vol ?? 1) === 1;
   const clear = part ? ![...audio, ...texts].some((k) => cut(k, startOf(c), dur(c))) : !audio.length && !texts.length;
   const still = !focus.some((z) => z.end > startOf(c) && z.at < startOf(c) + dur(c)); // a focus zoom over it needs a re-encode
   return plain && clear && still && frameSize().join() === size(assets.get(c.asset).el).join() ? c : null;
@@ -1157,6 +1237,10 @@ async function exportVideo(part) {
       if (a.kind === 'image') {
         const [iw, ih] = size(a.el), k = Math[project.fill ? 'max' : 'min'](w / iw, h / ih);
         await still(start, dur(c), (t) => place(c, t, () => ctx.drawImage(a.el, -iw * k / 2, -ih * k / 2, iw * k, ih * k), true, start + t));
+      } else if (c.hold != null) { // freeze frame: one frame, held
+        const [dw, dh, z] = fitted(c);
+        const f = await new CanvasSink(await open(c.asset).getPrimaryVideoTrack(), { width: Math.round(dw * z), height: Math.round(dh * z), fit: 'fill' }).getCanvas(c.hold);
+        await still(start, dur(c), (t) => place(c, t, () => f && ctx.drawImage(f.canvas, -dw / 2, -dh / 2, dw, dh), true, start + t));
       } else {
         const [dw, dh, z] = fitted(c);
         const sink = new CanvasSink(await open(c.asset).getPrimaryVideoTrack(), { width: Math.round(dw * z), height: Math.round(dh * z), fit: 'fill', poolSize: 2 });
@@ -1347,7 +1431,7 @@ $('frame').onpointerdown = (e) => {
 $('del').onclick = remove;
 $('addtext').onclick = addText;
 $('addshape').onchange = (e) => { addShape(e.target.value); e.target.value = ''; };
-$('silence').onclick = silences;
+$('silence').onclick = () => scan('quiet');
 
 // Right-click a clip on the timeline for its menu.
 $('lane').oncontextmenu = (e) => {
@@ -1358,7 +1442,9 @@ $('lane').oncontextmenu = (e) => {
   selected = el.dataset.q ?? (el.matches('.gap') ? 'gap:' : '') + el.dataset.id; // a silence mark: its menu only removes it
   render();
   const menu = $('menu');
+  menu.at = (e.clientX - $('lane').getBoundingClientRect().left) / pps;
   $('m-detach').hidden = !canDetach(picked());
+  $('m-freeze').hidden = !(clips.includes(picked()) && picked().hold == null && assets.get(picked().asset).kind === 'video');
   $('m-export').hidden = !clips.includes(picked());
   menu.hidden = false;
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth - 8) + 'px';
@@ -1367,6 +1453,8 @@ $('lane').oncontextmenu = (e) => {
 };
 addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#menu')) $('menu').hidden = true; });
 $('m-detach').onclick = () => { $('menu').hidden = true; detach(); };
+$('m-freeze').onclick = () => { $('menu').hidden = true; seek($('menu').at); freeze(); }; // freezes where the clip was right-clicked
+$('freeze').onclick = freeze;
 $('m-delete').onclick = () => { $('menu').hidden = true; remove(); };
 $('stage').onpointerdown = (e) => { if (e.target === $('stage') && selected) { selected = null; render(); } }; // click beside the frame to deselect
 
@@ -1380,16 +1468,17 @@ $('box').onpointerdown = (e) => {
   const far = (ev) => Math.hypot(ev.clientX - cx, ev.clientY - cy), angle = (ev) => Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180 / Math.PI;
   const d0 = far(e), a0 = angle(e);
   let saved = false;
-  if (cropping && c.asset && !turn) { // each corner cuts its two sides; the opposite corner stays where it is
+  if (cropping && c.asset && !turn) { // each corner cuts its two sides and each side handle its one side; the rest stays where it is
     const [w, h, fw] = extent(c), s = f.width / fw, k0 = cropOf(c), rad = -rot * Math.PI / 180;
-    const west = e.target.matches('.nw, .sw'), north = e.target.matches('.nw, .ne');
+    const west = e.target.matches('.nw, .sw, .w'), north = e.target.matches('.nw, .ne, .n');
+    const across = !e.target.matches('.n, .s'), down = !e.target.matches('.e, .w'); // which directions this handle cuts
     const lim = (v, other) => Math.max(0, Math.min(0.9 - other, v)); // always leave a tenth of the picture
     const move = (ev) => {
       if (!saved) commit();
       saved = true;
       const mx = ev.clientX - e.clientX, my = ev.clientY - e.clientY;
       const lx = (mx * Math.cos(rad) - my * Math.sin(rad)) / (w * s), ly = (mx * Math.sin(rad) + my * Math.cos(rad)) / (h * s); // travel along the picture's own axes, as fractions of its size
-      c.crop = { ...k0, ...(west ? { l: lim(k0.l + lx, k0.r) } : { r: lim(k0.r - lx, k0.l) }), ...(north ? { t: lim(k0.t + ly, k0.b) } : { b: lim(k0.b - ly, k0.t) }) };
+      c.crop = { ...k0, ...(across && (west ? { l: lim(k0.l + lx, k0.r) } : { r: lim(k0.r - lx, k0.l) })), ...(down && (north ? { t: lim(k0.t + ly, k0.b) } : { b: lim(k0.b - ly, k0.t) })) };
       sync(); render();
     };
     addEventListener('pointermove', move);
@@ -1574,9 +1663,10 @@ addEventListener('keydown', (e) => {
   else if (mod && key === 'z') e.shiftKey ? restore(redo, undo) : restore(undo, redo);
   else if (mod) return;
   else if (key === 's') split();
-  else if (key === 'z') zoomKey();
+  else if (key === 'z') { if (!e.repeat) zPress(); }
   else if (key === 'm') e.shiftKey ? $('mute').click() : mark();
   else if (key === 'd') detach();
+  else if (key === 'f') freeze();
   else if (key === 'r' && (visual(picked()) || texts.includes(picked()))) { commit(); picked().rot = ((picked().rot ?? 0) + 90) % 360; sync(); render(); }
   else if (key === 'delete' || key === 'backspace') remove();
   else if (key === 'arrowleft' || key === 'arrowright') { pause(); seek(time + (key === 'arrowleft' ? -1 : 1) * (e.shiftKey ? 1 : 1 / 30)); }

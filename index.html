@@ -53,7 +53,6 @@
         <symbol id="g-remix" viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3V3M20 12a8 8 0 0 1-14 5.3V21M12 9v6m-3-3h6"/></symbol>
         <symbol id="g-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></symbol>
       </defs>
-      <text x="22" y="20" font-size="11" font-weight="600">9:41</text>
       <g data-p="tiktok">
         <text x="135" y="50" text-anchor="middle" font-size="10">Following&#160;&#160;|&#160;&#160;For You</text>
         <use href="#g-find" x="232" y="36" width="20" height="20"/>
@@ -76,7 +75,7 @@
       </g>
     </svg>
     <i id="gx" hidden></i><i id="gy" hidden></i>
-    <div id="box" hidden><b class="nw"></b><b class="ne"></b><b class="sw"></b><b class="se"></b><b class="rot" title="Rotate (R turns 90°)"></b></div>
+    <div id="box" hidden><b class="nw"></b><b class="ne"></b><b class="sw"></b><b class="se"></b><b class="n"></b><b class="e"></b><b class="s"></b><b class="w"></b><b class="rot" title="Rotate (R turns 90°)"></b></div>
   </div>
   <button id="drop">
     <b>Drag media here</b>
@@ -103,7 +102,7 @@
   <div class="row"><label for="fout">Fade out</label><input id="fout" type="range" min="0" max="3" step="0.1" value="0" title="Seconds to fade out at the end of the clip"><output id="fout-s"></output></div>
   <div class="row btns">
     <button id="cover" title="Fill the frame with this clip (centres it and crops what sticks out)" hidden>Fill frame</button>
-    <button id="crop" class="tog" title="Crop: drag the corners to cut the picture's edges" aria-pressed="false" hidden>Crop</button>
+    <button id="crop" class="tog" title="Crop: drag the corners or the sides to cut the picture's edges" aria-pressed="false" hidden>Crop</button>
     <button id="reset" title="Reset zoom, position, rotation, crop and opacity" hidden>Reset</button>
   </div>
 </aside>
@@ -145,6 +144,7 @@
   <i class="sep"></i>
   <button id="split" class="tog" title="Razor: while it is on, click any clip to cut it at that point. Click again to turn it off. (S cuts at the playhead)" aria-label="Razor"><svg viewBox="0 0 24 24"><path d="M5 6h3l1 1.5h6L16 6h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-3l-1-1.5H9L8 18H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><path d="M9 12h6"/></svg></button>
   <button id="del" title="Delete selected clip (⌫)">Delete</button>
+  <button id="freeze" title="Freeze frame: hold the picture under the playhead for 3 seconds, silent, then the video carries on. Drag its right edge to change how long. (F)">Freeze</button>
   <button id="addtext" title="Add text at the playhead">+ Text</button>
   <select id="addshape" title="Add an arrow, box, highlight or spotlight at the playhead, or draw with the pen" aria-label="Add a highlight">
     <option value="" hidden selected>+ Shape</option>
@@ -177,6 +177,7 @@
 
 <div id="menu" role="menu" hidden>
   <button id="m-detach" role="menuitem">Detach audio <kbd>D</kbd></button>
+  <button id="m-freeze" role="menuitem">Freeze frame <kbd>F</kbd></button>
   <button id="m-export" role="menuitem">Export clip…</button>
   <button id="m-delete" role="menuitem">Delete <kbd>⌫</kbd></button>
 </div>

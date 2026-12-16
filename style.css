@@ -122,6 +122,10 @@ body:has(#split[aria-pressed=true]) .clip, body:has(#split[aria-pressed=true]) .
 #box.crop { border: 1.5px dashed var(--accent); }
 #box.crop b { border-radius: 2px; background: var(--accent); }
 #box.crop .rot { display: none; }
+#box .n, #box .e, #box .s, #box .w { display: none; } /* side handles: crop mode only, to cut one edge at a time */
+#box.crop .n, #box.crop .s { display: block; left: 50%; width: 22px; height: 8px; margin: -4px -11px; cursor: ns-resize; }
+#box.crop .e, #box.crop .w { display: block; top: 50%; width: 8px; height: 22px; margin: -11px -4px; cursor: ew-resize; }
+#box .n { top: 0; } #box .s { top: 100%; } #box .w { left: 0; } #box .e { left: 100%; }
 #box .nw { left: 0; top: 0; cursor: nwse-resize; }
 #box .ne { left: 100%; top: 0; cursor: nesw-resize; }
 #box .sw { left: 0; top: 100%; cursor: nesw-resize; }
@@ -162,6 +166,9 @@ body.pen #frame { cursor: crosshair; } body.pen #frame * { cursor: crosshair; }
 #ruler { position: sticky; top: 0; z-index: 2; background: var(--panel); height: 26px; color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; }
 #ruler .zm { position: absolute; bottom: 1px; height: 8px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 55%, transparent); cursor: pointer; }
 #ruler .zm.sel { background: var(--accent); }
+#ruler .zm b { position: absolute; top: -4px; bottom: -4px; width: 10px; cursor: ew-resize; } /* drag handles at both ends */
+#ruler .zm b.l { left: -5px; } #ruler .zm b.r { right: -5px; }
+#ruler .zm:hover b::after, #ruler .zm.sel b::after { content: ""; position: absolute; inset: 2px 3px; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px #0008; }
 #ruler span { position: absolute; top: 6px; padding-left: 5px; border-left: 1px solid var(--line); height: 14px; line-height: 14px; }
 #track { display: flex; height: 86px; gap: 0; } /* 64px of thumbnails (TILE_H in app.js) over a 22px waveform */
 #atrack, #ttrack, #otrack { --rh: 36px; position: relative; height: calc(var(--n, 1) * var(--rh)); margin-top: 6px; border-radius: 8px; background: #0004; }

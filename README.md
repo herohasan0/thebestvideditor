@@ -14,8 +14,9 @@ Built with Claude Code in about a day: I wrote short specs, let the AI build eac
 - Razor tool, trim, reorder, undo and redo, markers, snapping
 - Zoom, move, rotate and crop clips; opacity for overlays; fade in and out
 - Highlights: arrow, box, highlight marker, spotlight and freehand pen, placed and timed like text
-- Focus zoom for screen recordings: press Z while playing to glide in and follow the mouse, Z again to zoom out (level in Settings, 2x by default)
+- Focus zoom for screen recordings: press Z while playing to glide in on the mouse and stay there, hold Z to follow the mouse, tap Z again to zoom out; drag a zoom's ends on the timeline to change it (level in Settings, 2x by default)
 - Aspect ratios (16:9, 9:16, 1:1 and more) with TikTok, Reels and Shorts guides
+- Freeze frame (F): holds the picture under the playhead for 3 seconds, silent like in other editors, then the video carries on
 - Silence removal: finds pauses and marks them in red on the timeline, to remove all at once or one by one
 - Detach audio, per-clip volume, waveforms (under video clips too)
 - Export to MP4 up to 4K, the whole project or one clip at a time
